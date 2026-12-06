@@ -615,6 +615,11 @@ def migrate_database():
         success(f"Gallery schema ready; initialized {initialized_pins} legacy pins")
         conn.commit()
 
+        # Existing pins retain their creation-date order until they change boards.
+        if not column_exists(cursor, 'pins', 'board_added_at'):
+            cursor.execute("ALTER TABLE pins ADD COLUMN board_added_at TIMESTAMP(6) NULL DEFAULT NULL")
+            conn.commit()
+
         # Migration Step 12: Summary
         info("\nStep 12: Migration summary")
         cursor.execute("SELECT COUNT(*) FROM users")

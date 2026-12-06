@@ -146,16 +146,6 @@ class PinOverlayRouteTests(unittest.TestCase):
         self.assertIn('scrappl-pin-overlay', html)
         self.assertIn('closePinView()', html)
 
-    def test_embedded_section_moves_close_through_the_bridge(self):
-        """Reloading an embedded section move would leave the parent overlay open."""
-        with patch.object(app_module, "get_db_connection", return_value=FakeConnection([PIN, [], []])):
-            response = self.client.get("/pin/42?embedded=1&board_id=9")
-        html = response.get_data(as_text=True)
-        section_move = html[html.index('function moveToSection'):html.index('function savePin')]
-        self.assertIn("notifyPinOverlay('changed', 'updated');", section_move)
-        self.assertIn('if (PIN_OVERLAY_EMBEDDED) closePinView();', section_move)
-        self.assertIn('else window.location.reload();', section_move)
-
     def test_embedded_mutation_successes_use_the_namespaced_close_abstraction(self):
         """Reloading after an embedded mutation would discard the parent board state."""
         with patch.object(app_module, "get_db_connection", return_value=FakeConnection([PIN, [], []])):
@@ -167,11 +157,9 @@ class PinOverlayRouteTests(unittest.TestCase):
         self.assertIn("notifyPinOverlay('close')", close_bridge)
 
         expectations = {
-            'function moveToBoard': ("notifyPinOverlay('changed', 'moved');", 'function moveToSection'),
-            'function moveToSection': ("notifyPinOverlay('changed', 'updated');", 'function savePin'),
-            'function savePin()': ("notifyPinOverlay('changed', 'updated');", 'function confirmDelete'),
+            'function savePin()': ("notifyPinOverlay('changed', movedBoard ? 'moved' : 'updated');", 'function confirmDelete'),
             'function deletePin': ("notifyPinOverlay('changed', 'deleted');", 'function setAsBoardImage'),
-            'function savePinRenamedSection': ("notifyPinOverlay('changed', 'updated');", 'function createNewBoard'),
+            'function savePinRenamedSection': ("notifyPinOverlay('changed', 'updated');", 'function createPinBoard'),
             'function saveTitle': ("notifyPinOverlay('changed', 'updated');", 'function enableUrlEdit'),
             'function saveUrl': ("notifyPinOverlay('changed', 'updated');", 'function toggleToolsMenu'),
             'function checkUrlNow': ("notifyPinOverlay('changed', 'updated');", 'function checkForArchive'),

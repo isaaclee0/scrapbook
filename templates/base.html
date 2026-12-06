@@ -890,25 +890,53 @@
             filter: saturate(1.4) contrast(1.08);
         }
 
-        /* Dark nav, shown while a page's pin grid is in display mode. */
-        nav.nav-dark {
+        /* Display mode covers the page, including the space around the grid. */
+        body.pin-display-active,
+        .pin-display-active #appContent {
+            background: #1a1a2e;
+        }
+        .pin-display-active :is(.home-view-switcher, .pin-display-switcher, #pinsToolbar,
+                                #boardSettingsMenu, #boardPageBefore, #boardPageAfter) {
+            background: #29293f;
+        }
+        .pin-display-active :is(.home-view-btn, .pin-display-btn, #pinsToolbar label,
+                                #pinsToolbar span, .section-circle-name, #boardPageContent h1,
+                                #boardSettingsMenu button, #boardPageBefore, #boardPageAfter,
+                                .section-edit-btn, #homePinsEmpty, #sectionEmptyMessage) {
+            color: #e5e7eb;
+        }
+        .pin-display-active :is(.home-view-btn.active, .pin-display-btn.active,
+                                .section-circle.active, .section-circle:hover,
+                                #boardSettingsMenu button:hover, .section-edit-btn:hover) {
+            background: #41415c;
+            color: #fff;
+        }
+        .pin-display-active :is(#pinsGrid, #homePinsGrid) .pin-card .image-container {
+            background: #29293f;
+        }
+        .pin-display-active :is(#pinsGrid, #homePinsGrid) .skeleton-loader {
+            background-image: linear-gradient(90deg, #29293f, #36364e, #29293f);
+        }
+        .pin-display-active #homePinSizeSlider { background: #52526a; }
+        .pin-display-active .section-circle.active .section-circle-name { color: #bfdbfe; }
+        .pin-display-active #mainNav {
             background: #1a1a2e;
             box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
         }
-        nav.nav-dark a,
-        nav.nav-dark i,
-        nav.nav-dark label,
-        nav.nav-dark span {
+        .pin-display-active #mainNav a,
+        .pin-display-active #mainNav i,
+        .pin-display-active #mainNav label,
+        .pin-display-active #mainNav span {
             color: #e5e7eb;
         }
-        nav.nav-dark a:hover {
+        .pin-display-active #mainNav a:hover {
             background-color: rgba(255, 255, 255, 0.1) !important;
             color: #ffffff;
         }
-        nav.nav-dark .bg-gray-50 {
+        .pin-display-active #mainNav .bg-gray-50 {
             background: rgba(255, 255, 255, 0.08);
         }
-        nav.nav-dark .bg-gray-200 {
+        .pin-display-active #mainNav .bg-gray-200 {
             background: rgba(255, 255, 255, 0.15);
         }
         body.embedded-pin-page { background: transparent; }

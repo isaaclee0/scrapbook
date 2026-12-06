@@ -632,6 +632,34 @@
         display: none;
     }
 
+    #pinMoveToast {
+        position: fixed;
+        bottom: 24px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: max-content;
+        max-width: calc(100% - 40px);
+        z-index: 1100;
+    }
+    #pinMoveToast a {
+        display: block;
+        padding: 12px 18px;
+        border-radius: 8px;
+        background: #232336;
+        color: white;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
+        overflow-wrap: anywhere;
+    }
+    #pinMoveToast strong {
+        margin-left: 8px;
+        text-decoration: underline;
+        white-space: nowrap;
+    }
+    #pinsGrid .pin-card.highlighted {
+        outline: 3px solid #3b82f6;
+        outline-offset: 2px;
+    }
+
     #pinOverlay[hidden] { display: none; }
 
     #pinOverlay {
@@ -762,6 +790,7 @@
         }).catch(() => {});
     }
 </script>
+<div id="pinMoveToast" role="status"></div>
 <div id="boardPageContent" tabindex="-1">
 <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
     <div class="mb-8">
@@ -924,10 +953,7 @@
             if (grid && displayModeOn) {
                 grid.classList.add('display-mode');
             }
-            var nav = document.getElementById('mainNav');
-            if (nav && displayModeOn) {
-                nav.classList.add('nav-dark');
-            }
+            document.body.classList.toggle('pin-display-active', displayModeOn);
             if (grid && window.createScrapbookMasonry) {
                 window.scrapbookMasonry = window.createScrapbookMasonry(grid, {
                     // Saved pin size drives column count (Tiny=7 … Huge=3),
@@ -1314,8 +1340,7 @@
                     });
                     var pinsGrid = document.getElementById('pinsGrid');
                     if (pinsGrid) pinsGrid.classList.toggle('display-mode', mode === 'display');
-                    var nav = document.getElementById('mainNav');
-                    if (nav) nav.classList.toggle('nav-dark', mode === 'display');
+                    document.body.classList.toggle('pin-display-active', mode === 'display');
                     // Display mode changes the grid's effective width (full-
                     // bleed), so column positions must be recomputed.
                     if (window.scrapbookMasonry) window.scrapbookMasonry.layout();
@@ -1365,6 +1390,7 @@
         readyTimeoutMs: 8000
     });
     window.pinOverlayController.syncFromLocation();
+    showPendingPinMove();
 });
 
     function getPinDisplayMode() {
@@ -1586,7 +1612,30 @@
         return div;
     }
 
+    function showPendingPinMove() {
+        const key = `scrappl.moveFrom.${getBoardId()}`;
+        const saved = sessionStorage.getItem(key);
+        if (!saved) return;
+        sessionStorage.removeItem(key);
+        const move = JSON.parse(saved);
+        const link = document.createElement('a');
+        link.href = `/board/${Number(move.boardId)}?highlight=${Number(move.pinId)}`;
+        const action = document.createElement('strong');
+        action.textContent = 'View pin →';
+        link.append(`Pin moved to ${move.boardName}.`, action);
+        document.getElementById('pinMoveToast').replaceChildren(link);
+        let timer;
+        function dismissLater() {
+            clearTimeout(timer);
+            if (!link.matches(':hover, :focus')) timer = setTimeout(() => link.remove(), 8000);
+        }
+        link.onmouseenter = link.onfocus = () => clearTimeout(timer);
+        link.onmouseleave = link.onblur = dismissLater;
+        dismissLater();
+    }
+
     async function refreshBoardPinCard(pinId, change) {
+        if (change === 'moved') showPendingPinMove();
         const cardId = `pin-${pinId}`;
         const existingCard = document.getElementById(cardId);
 

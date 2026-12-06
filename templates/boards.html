@@ -720,8 +720,8 @@
                         });
                         var homePinsGrid = document.getElementById('homePinsGrid');
                         if (homePinsGrid) homePinsGrid.classList.toggle('display-mode', mode === 'display');
-                        var nav = document.getElementById('mainNav');
-                        if (nav) nav.classList.toggle('nav-dark', mode === 'display' && getHomeView() === 'pins');
+                        document.body.classList.toggle('pin-display-active', mode === 'display' && getHomeView() === 'pins');
+                        window.homePinsMasonry?.layout();
                         if (mode === 'display' && getHomeView() === 'pins') {
                             startHomePinDisplayParallax();
                         } else {
@@ -852,8 +852,7 @@
                 }
             }
 
-            const nav = document.getElementById('mainNav');
-            if (nav) nav.classList.toggle('nav-dark', mode === 'pins' && getPinDisplayMode() === 'display');
+            document.body.classList.toggle('pin-display-active', mode === 'pins' && getPinDisplayMode() === 'display');
 
             if (persist) setHomeView(mode);
         }

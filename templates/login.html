@@ -245,7 +245,7 @@
     <div class="bg-overlay"></div>
     <div class="login-container">
         <div class="logo"><img src="{{ url_for('static', filename='images/logo.png') }}" alt="Scrappl" style="max-width: 220px; width: 100%; height: auto;"></div>
-        <p class="subtitle" id="subtitle">Sign in with your email</p>
+        <p class="subtitle" id="subtitle" aria-live="polite">Sign in with your email</p>
         
 
         
@@ -331,7 +331,7 @@
             emailForm.classList.add('hidden');
             otpForm.classList.remove('hidden');
             emailDisplay.textContent = `📧 ${email}`;
-            subtitle.textContent = 'Enter your verification code';
+            subtitle.textContent = 'Check your email for your sign-in code.';
             otpInput.focus();
         }
 
@@ -366,7 +366,6 @@
                 
                 if (data.success) {
                     showOtpForm(email);
-                    showNotificationDialog('Check your email for your sign-in code.', 'success');
                 } else {
                     showNotificationDialog(data.error || 'Failed to send code', 'error');
                     sendOtpBtn.disabled = false;
@@ -410,7 +409,6 @@
                 const data = await response.json();
                 
                 if (data.success) {
-                    await showNotificationDialog('You are signed in.', 'success');
                     // Redirect to gallery
                     if (data.redirect) {
                         window.location.href = data.redirect;

@@ -7,6 +7,7 @@ class SqliteCursor:
         self.dictionaries = dictionaries
 
     def execute(self, query, params=()):
+        query = query.replace('CURRENT_TIMESTAMP(6)', "(strftime('%Y-%m-%d %H:%M:%f', 'now') || '000')")
         self.cursor.execute(query.replace('%s', '?').replace(' FOR UPDATE', ''), params)
 
     @property

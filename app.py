@@ -1125,10 +1125,11 @@ def gallery():
 
 
 BOARD_PAGE_SIZE = 40
+BOARD_SORT_DATE = "COALESCE(p.board_added_at, p.created_at)"
 
 
 def _board_cursor(pin):
-    return f"{pin['id']}:{pin['created_at'] or ''}"
+    return f"{pin['id']}:{pin['board_sort_date'] or ''}"
 
 
 def _parse_board_cursor(value):
@@ -1142,25 +1143,25 @@ def _board_boundary(pin_id, stamp, before):
     # Board order is newest first, then increasing ID. NULL dates sort last.
     id_op = '<' if before else '>'
     if stamp is None:
-        boundary = f'(p.created_at IS NULL AND p.id {id_op} %s)'
+        boundary = f'({BOARD_SORT_DATE} IS NULL AND p.id {id_op} %s)'
         if before:
-            boundary = f'(p.created_at IS NOT NULL OR {boundary})'
+            boundary = f'({BOARD_SORT_DATE} IS NOT NULL OR {boundary})'
         return boundary, [pin_id]
     date_op = '>' if before else '<'
-    nulls = '' if before else ' OR p.created_at IS NULL'
-    return (f'(p.created_at {date_op} %s OR (p.created_at = %s AND p.id {id_op} %s){nulls})',
+    nulls = '' if before else f' OR {BOARD_SORT_DATE} IS NULL'
+    return (f'({BOARD_SORT_DATE} {date_op} %s OR ({BOARD_SORT_DATE} = %s AND p.id {id_op} %s){nulls})',
             [stamp, stamp, pin_id])
 
 
 def _highlight_offset(cursor, board_id, user_id, highlight_id, total):
     if total <= BOARD_PAGE_SIZE or not highlight_id or not 0 < highlight_id <= 2147483647:
         return 0
-    cursor.execute('SELECT created_at FROM pins WHERE id=%s AND board_id=%s AND user_id=%s',
+    cursor.execute(f'SELECT {BOARD_SORT_DATE} AS board_sort_date FROM pins p WHERE id=%s AND board_id=%s AND user_id=%s',
                    (highlight_id, board_id, user_id))
     target = cursor.fetchone()
     if not target:
         return 0
-    boundary, params = _board_boundary(highlight_id, target['created_at'], before=True)
+    boundary, params = _board_boundary(highlight_id, target['board_sort_date'], before=True)
     cursor.execute(f'SELECT COUNT(*) AS preceding FROM pins p WHERE p.board_id=%s AND p.user_id=%s AND {boundary}',
                    (board_id, user_id, *params))
     rank = cursor.fetchone()['preceding']
@@ -1179,12 +1180,12 @@ def _board_pin_page(cursor, board_id, user_id, limit, *, offset=0, section=None,
         boundary, values = _board_boundary(*anchor, before=before)
         where += ' AND ' + boundary
         params.extend(values)
-    order = 'p.created_at ASC, p.id DESC' if before else 'p.created_at DESC, p.id ASC'
+    order = 'board_sort_date ASC, p.id DESC' if before else 'board_sort_date DESC, p.id ASC'
     # Position zero is the cover, maintained by every gallery mutation. Joining
     # its unique (pin_id, position) key reads its preview and dimensions together.
     def query(cache_fields, cache_join):
         return f"""
-            SELECT p.*, s.name AS section_name, b.name AS board_name,
+            SELECT p.*, {BOARD_SORT_DATE} AS board_sort_date, s.name AS section_name, b.name AS board_name,
                    (SELECT COUNT(*) FROM pin_images gi WHERE gi.pin_id = p.id) AS image_count,
                    cover.preview_url AS cover_preview_url, {cache_fields}
             FROM pins p
@@ -2358,45 +2359,53 @@ def create_board():
 def move_pin(pin_id):
     user = get_current_user()
     data = request.get_json()
-    board_id = sanitize_integer(data.get('board_id'), min_value=1)
-    pin_id = sanitize_integer(pin_id, min_value=1)
-    
-    if not board_id:
+    board_id = sanitize_integer(data.get('board_id'))
+    if not board_id or board_id < 1:
         return jsonify({"error": "Valid board ID is required"}), 400
-    
-    if not pin_id:
-        return jsonify({"error": "Valid pin ID is required"}), 400
-    
+    section_id = sanitize_integer(data.get('section_id'))
+    if data.get('section_id') is not None and (not section_id or section_id < 1):
+        return jsonify({"error": "Valid section ID is required"}), 400
+
     try:
         with tx(dictionary=True) as (db, cursor):
-            cursor.execute("SELECT id, board_id, section_id FROM pins WHERE id = %s AND user_id = %s",
-                           (pin_id, user['id']))
-            pin_before = cursor.fetchone()
-            if not pin_before:
+            cursor.execute("""SELECT board_id, section_id, description, notes FROM pins
+                              WHERE id = %s AND user_id = %s FOR UPDATE""", (pin_id, user['id']))
+            current = cursor.fetchone()
+            if not current:
                 return jsonify({"error": "Pin not found"}), 404
 
-            cursor.execute("SELECT id FROM boards WHERE id = %s AND user_id = %s",
+            cursor.execute("SELECT name FROM boards WHERE id = %s AND user_id = %s FOR UPDATE",
                            (board_id, user['id']))
-            if not cursor.fetchone():
+            board = cursor.fetchone()
+            if not board:
                 return jsonify({"error": "Target board not found"}), 404
+            if section_id is not None:
+                cursor.execute("""SELECT id FROM sections WHERE id = %s AND board_id = %s
+                                  AND user_id = %s FOR UPDATE""", (section_id, board_id, user['id']))
+                if not cursor.fetchone():
+                    return jsonify({"error": "Section not found on the selected board"}), 404
 
-            cursor.execute("""
-                UPDATE pins
-                SET board_id = %s, section_id = NULL
-                WHERE id = %s AND user_id = %s
-            """, (board_id, pin_id, user['id']))
+            changes = {'board_id': board_id, 'section_id': section_id}
+            for field in ('description', 'notes'):
+                if field in data:
+                    changes[field] = sanitize_string(data[field])
+            assignments = [f"{field} = %s" for field in changes]
+            moved_board = board_id != current['board_id']
+            if moved_board:
+                assignments.append('board_added_at = CURRENT_TIMESTAMP(6)')
+            cursor.execute(f"UPDATE pins SET {', '.join(assignments)} WHERE id = %s AND user_id = %s",
+                           (*changes.values(), pin_id, user['id']))
 
-            record_audit(cursor, action='pin.move', entity_type='pin',
-                         entity_id=pin_id, user_id=user['id'],
+            record_audit(cursor, action='pin.move' if moved_board else 'pin.move_to_section',
+                         entity_type='pin', entity_id=pin_id, user_id=user['id'],
                          actor_email=user.get('email'),
-                         before={'board_id': pin_before['board_id'],
-                                 'section_id': pin_before['section_id']},
-                         after={'board_id': board_id, 'section_id': None},
-                         metadata={'route': request.path},
+                         before={field: current[field] for field in changes}, after=changes,
+                         metadata={'route': request.path, 'from_board_id': current['board_id'],
+                                   'to_board_id': board_id, 'to_section_id': section_id},
                          ip_address=request.remote_addr)
 
         _invalidate_board_list(user['id'])
-        return jsonify({'success': True})
+        return jsonify(success=True, board_id=board_id, board_name=board['name'])
     except mysql.connector.Error as e:
         return jsonify({"error": str(e)}), 500
 
@@ -4017,22 +4026,7 @@ def _undo_board_delete(cursor, user_id, before):
             ),
         )
     for p in pins:
-        if int(p.get('user_id') or 0) != int(user_id):
-            raise PermissionError('snapshot pin belongs to another user')
-        cursor.execute(
-            """
-            INSERT INTO pins (id, image_url, title, board_id, section_id,
-                              description, notes, link, user_id, created_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """,
-            (
-                p['id'], p.get('image_url'), p.get('title'), p.get('board_id'),
-                p.get('section_id'), p.get('description'), p.get('notes'),
-                p.get('link'), p['user_id'], p.get('created_at'),
-            ),
-        )
-        if 'images' in p:
-            restore_images(cursor, p['id'], p['images'])
+        _undo_pin_delete(cursor, user_id, p)
     return {'board_id': board['id'], 'sections_restored': len(sections), 'pins_restored': len(pins)}
 
 
@@ -4045,13 +4039,13 @@ def _undo_pin_delete(cursor, user_id, before):
     cursor.execute(
         """
         INSERT INTO pins (id, image_url, title, board_id, section_id,
-                          description, notes, link, user_id, created_at)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                          description, notes, link, user_id, created_at, board_added_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
             p['id'], p.get('image_url'), p.get('title'), p.get('board_id'),
             p.get('section_id'), p.get('description'), p.get('notes'),
-            p.get('link'), p['user_id'], p.get('created_at'),
+            p.get('link'), p['user_id'], p.get('created_at'), p.get('board_added_at'),
         ),
     )
     if 'images' in p:

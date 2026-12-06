@@ -55,10 +55,10 @@
                     <!-- Board Selector -->
                     <label class="meta-label">Board</label>
                     <div class="board-selector">
-                        <div class="current-board">
-                            {{ pin.board_name }}
-                            <span class="chevron">▼</span>
-                        </div>
+                        <button type="button" class="current-board" aria-expanded="false">
+                            <span class="selection-label">{{ pin.board_name }}</span>
+                            <span class="chevron" aria-hidden="true">▼</span>
+                        </button>
                         <div class="board-menu">
                             <div class="board-menu-header">
                                 <h3>Select Board</h3>
@@ -69,12 +69,8 @@
                             </div>
                             <div class="board-list">
                                 {% for board in boards %}
-                                <button class="board-option {% if board.id == pin.board_id %}current{% endif %}" data-board-id="{{ board.id }}">
-                                    {{ board.name }}
-                                    {% if board.id == pin.board_id %}
-                                    <span class="current-indicator">✓</span>
-                                    {% endif %}
-                                </button>
+                                <button type="button" class="board-option" data-board-id="{{ board.id }}"
+                                    aria-pressed="{{ 'true' if board.id == pin.board_id else 'false' }}">{{ board.name }}</button>
                                 {% endfor %}
                             </div>
                         </div>
@@ -83,31 +79,24 @@
                     <!-- Section Selector -->
                     <label class="meta-label">Section</label>
                     <div class="section-selector">
-                        <div class="current-section">
-                            {{ pin.section_name or 'No Section' }}
-                            <span class="chevron">▼</span>
-                        </div>
+                        <button type="button" class="current-section" aria-expanded="false">
+                            <span class="selection-label">{{ pin.section_name or 'No Section' }}</span>
+                            <span class="chevron" aria-hidden="true">▼</span>
+                        </button>
                         <div class="section-menu">
                             <div class="section-menu-header">
                                 <h3>Select Section</h3>
                                 <button class="new-section-btn" onclick="showNewSectionForm()">+ New Section</button>
                             </div>
-                            <div class="section-list">
-                                {% for section in sections %}
+                            <div class="section-list"></div>
+                            <template id="pinSectionRow">
                                 <div class="section-list-row">
-                                    <button type="button" class="section-option {% if section.id == pin.section_id %}current{% endif %}" data-section-id="{{ section.id }}">
-                                        <span class="section-option-label">{{ section.name }}</span>
-                                        {% if section.id == pin.section_id %}
-                                        <span class="current-indicator">✓</span>
-                                        {% endif %}
-                                    </button>
-                                    <button type="button" class="section-rename-btn" data-section-id="{{ section.id }}"
-                                        data-section-name="{{ section.name|e }}" title="Rename section" aria-label="Rename section">
+                                    <button type="button" class="section-option"><span class="section-option-label"></span></button>
+                                    <button type="button" class="section-rename-btn" title="Rename section" aria-label="Rename section">
                                         <i class="fas fa-pencil-alt"></i>
                                     </button>
                                 </div>
-                                {% endfor %}
-                            </div>
+                            </template>
                         </div>
                     </div>
 
@@ -192,7 +181,7 @@
                 
                 <div class="pin-actions">
                     <button class="button secondary-button" onclick="closePinView()">Cancel</button>
-                    <button class="button primary-button" onclick="savePin()">Save Changes</button>
+                    <button id="savePinChangesBtn" class="button primary-button" onclick="savePin()">Save Changes</button>
                     <button class="delete-button" onclick="confirmDelete()">
                         <i class="fas fa-trash"></i>
                     </button>
@@ -206,10 +195,10 @@
 <div class="modal" id="newBoardModal">
     <div class="modal-content">
         <h3>Create New Board</h3>
-        <input type="text" id="newBoardName" placeholder="Board name" class="board-input">
+        <input type="text" id="pinNewBoardName" placeholder="Board name" class="board-input">
         <div class="modal-actions">
             <button class="button secondary-button" onclick="hideNewBoardForm()">Cancel</button>
-            <button class="button primary-button" onclick="createNewBoard()">Create</button>
+            <button class="button primary-button" onclick="createPinBoard()">Create</button>
         </div>
     </div>
 </div>
@@ -218,10 +207,10 @@
 <div class="modal" id="newSectionModal">
     <div class="modal-content">
         <h3>Create New Section</h3>
-        <input type="text" id="newSectionName" placeholder="Section name" class="section-input">
+        <input type="text" id="pinNewSectionName" placeholder="Section name" class="section-input">
         <div class="modal-actions">
             <button class="button secondary-button" onclick="hideNewSectionForm()">Cancel</button>
-            <button class="button primary-button" onclick="createNewSection()">Create</button>
+            <button class="button primary-button" onclick="createPinSection()">Create</button>
         </div>
     </div>
 </div>
@@ -516,6 +505,7 @@
 }
 
 .current-board, .current-section {
+    width: 100%;
     padding: 8px 12px;
     background: #f8f8f8;
     border: 1px solid #ddd;
@@ -658,11 +648,15 @@
     white-space: nowrap;
 }
 
-.board-option:hover {
-    background: #f8f8f8;
+.board-option { width: 100%; }
+
+.board-option:is(:hover, :focus-visible, [aria-pressed="true"]) {
+    background: #eef4fa;
 }
 
-.current-indicator {
+:is(.board-option, .section-option)[aria-pressed="true"]::after {
+    content: "✓";
+    margin-left: 8px;
     color: #2980b9;
 }
 
@@ -1359,6 +1353,10 @@ const PIN_OVERLAY_EMBEDDED = {{ embedded|tojson }};
 const PIN_OVERLAY_ID = {{ pin.id }};
 const pinId = {{ pin.id|tojson }};
 const boardId = {{ pin.board_id|tojson }};
+const originalSectionId = {{ pin.section_id|tojson }};
+let draftBoardId = boardId;
+let draftSectionId = originalSectionId;
+let draftSections = {{ sections|tojson }};
 
 function notifyPinOverlay(type, change) {
     if (!PIN_OVERLAY_EMBEDDED || window.parent === window) return;
@@ -1397,146 +1395,120 @@ document.addEventListener('DOMContentLoaded', function () {
     notifyPinOverlay('ready');
 });
 
+function setPinMenu(kind, open) {
+    document.querySelector(`.${kind}-menu`).classList.toggle('active', open);
+    document.querySelector(`.current-${kind}`).setAttribute('aria-expanded', String(open));
+}
+
+function setLocationBusy(busy) {
+    document.querySelector('.current-board').disabled = busy;
+    document.querySelector('.current-section').disabled = busy;
+    document.getElementById('savePinChangesBtn').disabled = busy;
+}
+
+function renderPinSections() {
+    const list = document.querySelector('.section-list');
+    const template = document.getElementById('pinSectionRow');
+    list.replaceChildren();
+    for (const section of [{id: null, name: 'No Section'}, ...draftSections]) {
+        const row = template.content.firstElementChild.cloneNode(true);
+        const option = row.querySelector('.section-option');
+        option.setAttribute('aria-pressed', String(section.id === draftSectionId));
+        option.querySelector('.section-option-label').textContent = section.name;
+        option.onclick = () => {
+            draftSectionId = section.id;
+            setPinMenu('section', false);
+            renderPinSections();
+            document.querySelector('.current-section').focus();
+        };
+        const rename = row.querySelector('.section-rename-btn');
+        if (section.id === null) rename.remove();
+        else rename.onclick = () => openPinRenameSectionModal(section.id, section.name);
+        list.append(row);
+    }
+    const selected = draftSections.find(section => section.id === draftSectionId);
+    document.querySelector('.current-section .selection-label').textContent = selected?.name || 'No Section';
+}
+
+async function choosePinBoard(option) {
+    const id = Number(option.dataset.boardId);
+    setPinMenu('board', false);
+    if (id === draftBoardId) return;
+    setLocationBusy(true);
+    try {
+        const response = await fetch(`/get-sections/${id}`);
+        if (!response.ok) throw new Error();
+        const sections = await response.json();
+        if (!Array.isArray(sections)) throw new Error();
+        draftBoardId = id;
+        draftSections = sections;
+        draftSectionId = id === boardId && sections.some(section => section.id === originalSectionId)
+            ? originalSectionId : null;
+        document.querySelectorAll('.board-option').forEach(button => {
+            button.setAttribute('aria-pressed', String(button === option));
+        });
+        document.querySelector('.current-board .selection-label').textContent = option.textContent;
+        renderPinSections();
+    } catch {
+        showNotificationDialog('Could not load sections for that board. Please try again.');
+    } finally {
+        setLocationBusy(false);
+    }
+}
+
 document.addEventListener('DOMContentLoaded', function() {
-    // Board menu functionality
-    const boardSelector = document.querySelector('.board-selector');
-    const boardMenu = document.querySelector('.board-menu');
-    const currentBoard = document.querySelector('.current-board');
-    const boardSearch = document.querySelector('.board-search input');
-    const boardOptions = document.querySelectorAll('.board-option');
-
-    currentBoard.addEventListener('click', function() {
-        boardMenu.classList.toggle('active');
-    });
-
-    boardSearch.addEventListener('input', function(e) {
-        const searchTerm = e.target.value.toLowerCase();
-        boardOptions.forEach(option => {
-            const boardName = option.textContent.trim().toLowerCase();
-            option.style.display = boardName.includes(searchTerm) ? 'flex' : 'none';
+    renderPinSections();
+    for (const kind of ['board', 'section']) {
+        const button = document.querySelector(`.current-${kind}`);
+        button.onclick = () => setPinMenu(kind, button.getAttribute('aria-expanded') !== 'true');
+        document.addEventListener('click', event => {
+            if (!event.target.closest(`.${kind}-selector`)) setPinMenu(kind, false);
         });
-    });
-
-    boardOptions.forEach(option => {
-        option.addEventListener('click', function() {
-            const boardId = this.dataset.boardId;
-            moveToBoard(pinId, boardId);
+    }
+    document.querySelector('.board-search input').oninput = event => {
+        const term = event.target.value.toLowerCase();
+        document.querySelectorAll('.board-option').forEach(option => {
+            option.style.display = option.textContent.toLowerCase().includes(term) ? '' : 'none';
         });
-    });
-
-    // Section menu functionality
-    const sectionSelector = document.querySelector('.section-selector');
-    const sectionMenu = document.querySelector('.section-menu');
-    const currentSection = document.querySelector('.current-section');
-    const sectionOptions = document.querySelectorAll('.section-option');
-
-    currentSection.addEventListener('click', function() {
-        sectionMenu.classList.toggle('active');
-    });
-
-    sectionOptions.forEach(option => {
-        option.addEventListener('click', function() {
-            const sectionId = this.dataset.sectionId;
-            moveToSection(pinId, sectionId);
-        });
-    });
-
-    document.querySelectorAll('.section-rename-btn').forEach((btn) => {
-        btn.addEventListener('click', function (e) {
-            e.stopPropagation();
-            const id = this.dataset.sectionId;
-            const name = this.getAttribute('data-section-name') || '';
-            openPinRenameSectionModal(id, name);
-        });
-    });
-
-    // Close menus when clicking outside
-    document.addEventListener('click', function(e) {
-        if (!boardSelector.contains(e.target)) {
-            boardMenu.classList.remove('active');
-        }
-        if (!sectionSelector.contains(e.target)) {
-            sectionMenu.classList.remove('active');
-        }
-    });
+    };
+    document.querySelector('.board-list').onclick = event => {
+        const option = event.target.closest('.board-option');
+        if (option) choosePinBoard(option);
+    };
 });
 
-function moveToBoard(pinId, boardId) {
-    fetch(`/move-pin/${pinId}`, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ board_id: boardId })
-    })
-    .then(response => response.json())
-    .then(data => {
-        if (data.success) {
-            notifyPinOverlay('changed', 'moved');
-            if (PIN_OVERLAY_EMBEDDED) closePinView();
-            else window.location.reload();
-        } else {
-            showNotificationDialog('Failed to move pin: ' + data.error);
+async function savePin() {
+    const movedBoard = draftBoardId !== boardId;
+    const locationChanged = movedBoard || draftSectionId !== originalSectionId;
+    const changes = {
+        description: document.querySelector('.description-textarea').value,
+        notes: document.querySelector('.notes-textarea').value
+    };
+    if (locationChanged) {
+        changes.board_id = draftBoardId;
+        changes.section_id = draftSectionId;
+    }
+    setLocationBusy(true);
+    try {
+        const response = await fetch(`/${locationChanged ? 'move-pin' : 'update-pin'}/${pinId}`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(changes)
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.error || 'Please try again.');
+        if (movedBoard) {
+            sessionStorage.setItem(`scrappl.moveFrom.${boardId}`, JSON.stringify({
+                pinId, boardId: data.board_id, boardName: data.board_name
+            }));
         }
-    })
-    .catch(error => {
-        console.error('Error:', error);
-        showNotificationDialog('An error occurred while moving the pin');
-    });
-}
-
-function moveToSection(pinId, sectionId) {
-    fetch(`/move-pin-to-section/${pinId}`, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ section_id: sectionId })
-    })
-    .then(response => response.json())
-    .then(data => {
-        if (data.success) {
-            notifyPinOverlay('changed', 'updated');
-            if (PIN_OVERLAY_EMBEDDED) closePinView();
-            else window.location.reload();
-        } else {
-            showNotificationDialog('Failed to move pin: ' + data.error);
-        }
-    })
-    .catch(error => {
-        console.error('Error:', error);
-        showNotificationDialog('An error occurred while moving the pin');
-    });
-}
-
-function savePin() {
-    const description = document.querySelector('.description-textarea').value;
-    const notes = document.querySelector('.notes-textarea').value;
-    
-    fetch(`/update-pin/${pinId}`, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-            description: description,
-            notes: notes
-        })
-    })
-    .then(response => response.json())
-    .then(data => {
-        if (data.success) {
-            notifyPinOverlay('changed', 'updated');
-            if (PIN_OVERLAY_EMBEDDED) closePinView();
-            else window.location.href = `/board/${boardId}`;
-        } else {
-            showNotificationDialog('Failed to save changes: ' + data.error);
-        }
-    })
-    .catch(error => {
-        console.error('Error:', error);
-        showNotificationDialog('An error occurred while saving changes');
-    });
+        notifyPinOverlay('changed', movedBoard ? 'moved' : 'updated');
+        if (PIN_OVERLAY_EMBEDDED) closePinView();
+        else window.location.href = `/board/${boardId}`;
+    } catch (error) {
+        setLocationBusy(false);
+        showNotificationDialog('Failed to save changes. ' + error.message);
+    }
 }
 
 function confirmDelete() {
@@ -1703,8 +1675,8 @@ function confirmSetBoardImage(boardId, imageUrl) {
 // Modal show/hide functions
 function showNewBoardForm() {
     document.getElementById('newBoardModal').classList.add('active');
-    document.getElementById('newBoardName').value = '';
-    document.getElementById('newBoardName').focus();
+    document.getElementById('pinNewBoardName').value = '';
+    document.getElementById('pinNewBoardName').focus();
 }
 
 function hideNewBoardForm() {
@@ -1713,8 +1685,8 @@ function hideNewBoardForm() {
 
 function showNewSectionForm() {
     document.getElementById('newSectionModal').classList.add('active');
-    document.getElementById('newSectionName').value = '';
-    document.getElementById('newSectionName').focus();
+    document.getElementById('pinNewSectionName').value = '';
+    document.getElementById('pinNewSectionName').focus();
 }
 
 function hideNewSectionForm() {
@@ -1732,10 +1704,7 @@ function openPinRenameSectionModal(sectionId, sectionName) {
     const input = document.getElementById('pinRenameSectionName');
     input.focus();
     input.select();
-    const sectionMenu = document.querySelector('.section-menu');
-    if (sectionMenu) {
-        sectionMenu.classList.remove('active');
-    }
+    setPinMenu('section', false);
 }
 
 function savePinRenamedSection() {
@@ -1756,9 +1725,10 @@ function savePinRenamedSection() {
         .then((data) => {
             if (data.success) {
                 hidePinRenameSectionModal();
+                const section = draftSections.find(item => item.id === Number(sectionId));
+                if (section) section.name = newName;
+                renderPinSections();
                 notifyPinOverlay('changed', 'updated');
-                if (PIN_OVERLAY_EMBEDDED) closePinView();
-                else window.location.reload();
             } else {
                 showNotificationDialog(data.error || 'Failed to rename section');
             }
@@ -1769,8 +1739,8 @@ function savePinRenamedSection() {
         });
 }
 
-function createNewBoard() {
-    const boardName = document.getElementById('newBoardName').value.trim();
+function createPinBoard() {
+    const boardName = document.getElementById('pinNewBoardName').value.trim();
     if (!boardName) {
         showNotificationDialog('Please enter a board name');
         return;
@@ -1787,7 +1757,13 @@ function createNewBoard() {
     .then(data => {
         if (data.success) {
             hideNewBoardForm();
-            moveToBoard(pinId, data.board_id);
+            const option = document.createElement('button');
+            option.type = 'button';
+            option.className = 'board-option';
+            option.dataset.boardId = data.board_id;
+            option.textContent = boardName;
+            document.querySelector('.board-list').prepend(option);
+            choosePinBoard(option);
         } else {
             showNotificationDialog(data.error || 'Failed to create board');
         }
@@ -1799,18 +1775,10 @@ function createNewBoard() {
     });
 }
 
-function createNewSection() {
-    const sectionName = document.getElementById('newSectionName').value.trim();
+function createPinSection() {
+    const sectionName = document.getElementById('pinNewSectionName').value.trim();
     if (!sectionName) {
         showNotificationDialog('Please enter a section name');
-        return;
-    }
-    
-    // Get the current board ID from the pin data (available on pin page)
-    const boardId = {{ pin.board_id }};
-    
-    if (!boardId) {
-        showNotificationDialog('Could not determine board ID');
         return;
     }
     
@@ -1820,13 +1788,16 @@ function createNewSection() {
     fetch('/create-section', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ board_id: boardId, name: sectionName })
+        body: JSON.stringify({ board_id: draftBoardId, name: sectionName })
     })
     .then(res => res.json())
     .then(data => {
         if (data.success && data.section && data.section.id) {
             hideNewSectionForm();
-            moveToSection({{ pin.id }}, data.section.id);
+            draftSections.push(data.section);
+            draftSectionId = data.section.id;
+            setPinMenu('section', false);
+            renderPinSections();
         } else {
             showNotificationDialog(data.error || 'Failed to create section');
         }
@@ -2176,53 +2147,4 @@ function checkForArchive() {
 
 {% block extra_js %}
 <script src="{{ url_for('static', filename='js/pin-gallery.js', v=VERSION) }}"></script>
-<script>
-// Override the base.html createNewSection function for pin pages
-window.createNewSection = function() {
-    const sectionName = document.getElementById('newSectionName').value.trim();
-    if (!sectionName) {
-        showNotificationDialog('Please enter a section name');
-        return;
-    }
-    
-    // Get the current board ID from the pin data (available on pin page)
-    const boardId = {{ pin.board_id }};
-    
-    if (!boardId) {
-        showNotificationDialog('Could not determine board ID');
-        return;
-    }
-    
-    const createBtn = document.querySelector('#newSectionModal .primary-button');
-    if (createBtn) {
-        createBtn.disabled = true;
-        createBtn.textContent = 'Creating...';
-    }
-    
-    fetch('/create-section', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ board_id: boardId, name: sectionName })
-    })
-    .then(res => res.json())
-    .then(data => {
-        if (data.success && data.section && data.section.id) {
-            hideNewSectionForm();
-            moveToSection({{ pin.id }}, data.section.id);
-        } else {
-            showNotificationDialog(data.error || 'Failed to create section');
-        }
-    })
-    .catch(err => {
-        console.error('Error creating section:', err);
-        showNotificationDialog('Failed to create section');
-    })
-    .finally(() => {
-        if (createBtn) {
-            createBtn.disabled = false;
-            createBtn.textContent = 'Create';
-        }
-    });
-};
-</script>
 {% endblock %}

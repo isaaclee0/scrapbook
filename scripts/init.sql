@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS pins (
     description TEXT,
     notes TEXT,
     image_url TEXT NOT NULL,
+    board_added_at TIMESTAMP(6) NULL DEFAULT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (board_id) REFERENCES boards(id) ON DELETE CASCADE,
     FOREIGN KEY (section_id) REFERENCES sections(id) ON DELETE SET NULL

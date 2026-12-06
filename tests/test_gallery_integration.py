@@ -31,7 +31,7 @@ class GalleryIntegrationTests(unittest.TestCase):
                 name TEXT, default_image_url TEXT, created_at TEXT);
             CREATE TABLE pins (id INTEGER PRIMARY KEY, user_id INTEGER, board_id INTEGER,
                 section_id INTEGER, title TEXT, description TEXT, notes TEXT, link TEXT,
-                created_at TEXT, image_url TEXT NOT NULL, cached_image_id INTEGER,
+                created_at TEXT, board_added_at TEXT, image_url TEXT NOT NULL, cached_image_id INTEGER,
                 uses_cached_image INTEGER DEFAULT 0, images_initialized INTEGER DEFAULT 0,
                 dominant_color TEXT, palette_color_1 TEXT, palette_color_2 TEXT,
                 palette_color_3 TEXT, palette_color_4 TEXT, palette_color_5 TEXT);
@@ -167,6 +167,39 @@ class GalleryIntegrationTests(unittest.TestCase):
             self.assertEqual(updated.status_code, 200)
             self.assertIn('Sponge cake', updated.get_data(as_text=True))
             self.assertTrue(updated.cache_control.no_cache)
+
+    def test_saved_move_preserves_creation_date_and_places_pin_first_on_board_and_section(self):
+        self.db.execute("INSERT INTO boards(id,user_id,name) VALUES (10,7,'Baking')")
+        self.db.execute("INSERT INTO sections(id,user_id,board_id,name) VALUES (4,7,10,'Bread')")
+        self.db.execute("UPDATE pins SET created_at='2001-01-01' WHERE id=42")
+        self.db.executemany("""INSERT INTO pins(id,user_id,board_id,section_id,title,image_url,created_at)
+            VALUES (?,7,10,4,'Recipe','/photo.jpg','2020-01-01')""", [(i,) for i in range(100, 150)])
+        payload = {'board_id': 10, 'section_id': 4, 'notes': 'Try this', 'description': 'Updated'}
+        response = self.client.post('/move-pin/42', headers=self.headers, json=payload)
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertEqual(self.db.execute('SELECT board_id,section_id,created_at,notes,description FROM pins WHERE id=42').fetchone(),
+                         (10, 4, '2001-01-01', 'Try this', 'Updated'))
+        grid = BeautifulSoup(self.client.get('/board/10?highlight=42').data, 'html.parser').select_one('#pinsGrid')
+        self.assertEqual(grid.select_one('.pin-card')['id'], 'pin-42')
+        first = self.client.get('/api/board/10/pins?section_id=4&limit=1').json
+        self.assertEqual([pin['id'] for pin in first['pins']], [42])
+        next_page = self.client.get('/api/board/10/pins', query_string={'after': first['last_cursor'], 'limit': 1}).json
+        self.assertEqual([pin['id'] for pin in next_page['pins']], [100])
+        added_at = self.db.execute('SELECT board_added_at FROM pins WHERE id=42').fetchone()[0]
+        self.assertIsNotNone(added_at)
+        self.client.post('/move-pin/42', headers=self.headers, json={**payload, 'section_id': None})
+        self.assertEqual(self.db.execute('SELECT section_id,board_added_at FROM pins WHERE id=42').fetchone(),
+                         (None, added_at))
+
+    def test_move_rejects_wrong_section_or_private_board_without_saving_edits(self):
+        self.db.execute("INSERT INTO boards(id,user_id,name) VALUES (10,7,'Baking'),(11,8,'Private')")
+        for board, section in [(10, 3), (11, None), (10, 404)]:
+            with self.subTest(board=board, section=section):
+                result = self.client.post('/move-pin/42', headers=self.headers,
+                                          json={'board_id': board, 'section_id': section, 'notes': 'Draft'})
+                self.assertIn(result.status_code, [400, 404])
+                self.assertEqual(self.db.execute('SELECT board_id,section_id,notes FROM pins WHERE id=42').fetchone(),
+                                 (9, 3, None))
 
     def test_highlight_opens_bounded_window_with_stable_neighbour_pages(self):
         self.db.executemany('''INSERT INTO pins (id,user_id,board_id,title,image_url,created_at)

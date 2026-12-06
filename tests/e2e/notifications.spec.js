@@ -5,7 +5,7 @@ const path = require('node:path');
 const login = fs.readFileSync(path.join(__dirname, '../../templates/login.html'), 'utf8')
   .replace(/{{ url_for\('static', filename='([^']+)'(?:, v=VERSION)?\) }}/g, '/static/$1');
 
-test('login validation, code delivery and sign-in use dismissible page dialogs', async ({ page }) => {
+test('login shows validation errors, gives code instructions inline and redirects on success', async ({ page }) => {
   const browserPrompts = [];
   page.on('dialog', async dialog => { browserPrompts.push(dialog.type()); await dialog.dismiss(); });
   await page.route('**/login', route => route.fulfill({ contentType: 'text/html', body: login }));
@@ -22,8 +22,9 @@ test('login validation, code delivery and sign-in use dismissible page dialogs',
   await expect(email).toBeFocused();
   await email.fill('reader@example.test');
   await email.press('Enter');
-  await expect(notice).toContainText('Check your email');
-  await ok.click();
+  await expect(page.locator('#otpForm')).toContainText('reader@example.test');
+  await expect(page.locator('#subtitle')).toContainText('Check your email');
+  await expect(notice).toHaveCount(0);
   const code = page.locator('#otp');
   await expect(code).toBeFocused();
   await code.fill('12');
@@ -32,8 +33,6 @@ test('login validation, code delivery and sign-in use dismissible page dialogs',
   await ok.click();
   await code.fill('123456');
   await code.press('Enter');
-  await expect(notice).toContainText('You are signed in');
-  await ok.click();
   await expect(page).toHaveURL(/\/signed-in$/);
   expect(browserPrompts).toEqual([]);
 });
