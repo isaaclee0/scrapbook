@@ -1,5 +1,6 @@
 """Session recovery through real Flask hooks, cookies, and JWT verification."""
 import io
+import json
 import os
 import unittest
 from contextlib import redirect_stdout
@@ -10,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import jwt
 import mysql.connector
 import redis
+from bs4 import BeautifulSoup
 
 # app.py connects and initializes indexes at import. Keep this suite independent
 # of local/production services, including when run on its own.
@@ -113,18 +115,23 @@ class AuthSessionTests(unittest.TestCase):
                 self.assertEqual(log.strip(), expected_log)
                 self.assert_session_cleared(response)
 
-    def test_login_handoff_script_is_public_without_exposing_other_assets(self):
+    def test_login_assets_are_public_without_exposing_other_assets(self):
         for cookie in [None, self.token(key=OTHER_KEY)]:
             with self.subTest(has_cookie=cookie is not None):
                 if cookie:
                     self.client.set_cookie('session_token', cookie)
                 login, _ = self.request('/auth/login')
                 self.assertEqual(login.status_code, 200)
-                self.assertIn('/static/js/extension_handoff.js', login.get_data(as_text=True))
-                script, log = self.request('/static/js/extension_handoff.js')
-                self.assertEqual(script.status_code, 200)
-                self.assertIn('javascript', script.mimetype)
-                self.assertEqual(log, '')
+                for path, mime in [
+                    ('/static/js/extension_handoff.js', 'javascript'),
+                    ('/static/js/notification-dialog.js', 'javascript'),
+                    ('/static/css/notification-dialog.css', 'text/css'),
+                ]:
+                    self.assertIn(path, login.get_data(as_text=True))
+                    asset, log = self.request(path)
+                    self.assertEqual(asset.status_code, 200, path)
+                    self.assertIn(mime, asset.mimetype)
+                    self.assertEqual(log, '')
                 for path in ['/cached/private.png', '/static/images/default_pin.png', '/static/js/masonry.js']:
                     protected, _ = self.request(path)
                     self.assertEqual(protected.status_code, 302)
@@ -133,12 +140,12 @@ class AuthSessionTests(unittest.TestCase):
     def test_cache_hit_and_refresh_share_one_signature_verification(self):
         self.client.set_cookie('session_token', self.token(days=1))
         cache = MagicMock()
-        cache.get.return_value = '<p>cached for user 7</p>'
+        cache.get.return_value = json.dumps([{'id': 3, 'name': 'Recipes'}])
         with patch.object(app_module, 'redis_client', cache), \
              patch.object(auth_utils.jwt, 'decode', wraps=jwt.decode) as decode:
             response, log = self.request('/')
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_data(as_text=True), '<p>cached for user 7</p>')
+        self.assertIn('Recipes', response.get_data(as_text=True))
         self.assertEqual(decode.call_count, 1)
         self.assertEqual(log, '')
         cookies = self.session_headers(response)
@@ -159,6 +166,61 @@ class AuthSessionTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.session_headers(response), [])
         self.assertEqual(log, '')
+
+    def form_token(self, response):
+        self.assertEqual(response.status_code, 200)
+        return BeautifulSoup(response.data, 'html.parser').select_one('meta[name="csrf-token"]')['content']
+
+    def submit_board(self, token):
+        db = MagicMock()
+        db.cursor.return_value.fetchone.return_value = None
+        db.cursor.return_value.lastrowid = 12
+        with patch.object(app_module, 'get_db_connection', return_value=db):
+            response, _ = self.request('/create-board', method='POST', json={'name': 'Recipes'},
+                                       headers={'X-CSRF-Token': token})
+        return response.status_code
+
+    def test_home_cache_keeps_forms_working_in_two_sessions_for_one_user(self):
+        values = {}
+        cache = MagicMock()
+        cache.get.side_effect = values.get
+        cache.setex.side_effect = lambda key, ttl, value: values.update({key: value})
+        db = MagicMock()
+        db.cursor.return_value.fetchall.return_value = []
+        with patch.object(app_module, 'redis_client', cache):
+            self.client.set_cookie('session_token', self.token(days=20))
+            with patch.object(app_module, 'get_db_connection', return_value=db):
+                first = self.form_token(self.request('/')[0])
+            self.client.set_cookie('session_token', self.token(days=25))
+            second = self.form_token(self.request('/')[0])
+            self.assertEqual(self.submit_board(second), 200)
+            self.assertEqual(self.submit_board(first), 403)
+
+    def test_form_from_renewal_response_works_with_renewed_cookie(self):
+        self.client.set_cookie('session_token', self.token(days=1))
+        page, _ = self.request('/settings')
+        self.assertEqual(len(self.session_headers(page)), 1)
+        self.assertEqual(self.submit_board(self.form_token(page)), 200)
+
+    def test_open_form_survives_renewal_on_another_request(self):
+        self.client.set_cookie('session_token', self.token(days=1))
+        with patch.object(app_module, 'refresh_verified_session', return_value=None):
+            page, _ = self.request('/settings')
+        renewed, _ = self.request('/static/js/masonry.js')
+        self.assertEqual(len(self.session_headers(renewed)), 1)
+        self.assertEqual(self.submit_board(self.form_token(page)), 200)
+
+    def test_cache_outage_allows_home_reads_and_committed_board_creation(self):
+        self.client.set_cookie('session_token', self.token())
+        cache = MagicMock()
+        for operation in (cache.get, cache.setex, cache.delete):
+            operation.side_effect = redis.ConnectionError('test outage')
+        db = MagicMock()
+        db.cursor.return_value.fetchall.return_value = []
+        with patch.object(app_module, 'redis_client', cache):
+            with patch.object(app_module, 'get_db_connection', return_value=db):
+                page, _ = self.request('/')
+            self.assertEqual(self.submit_board(self.form_token(page)), 200)
 
     def test_logout_clears_missing_invalid_and_near_expiry_sessions(self):
         for cookie in [None, self.token(key=OTHER_KEY), self.token(days=1)]:
@@ -222,7 +284,10 @@ class AuthSessionTests(unittest.TestCase):
         self.assertEqual(response.json['error'], 'Authentication required')
 
     def test_bearer_cache_uses_authenticated_user_not_another_sessions_cookie(self):
-        cache_values = {'view:7:/': '<p>private session data</p>', 'view:8:/': '<p>API user data</p>'}
+        cache_values = {
+            'boards:v1:7': json.dumps([{'id': 2, 'name': 'Private session board'}]),
+            'boards:v1:8': json.dumps([{'id': 3, 'name': 'API user board'}]),
+        }
         cache = MagicMock()
         cache.get.side_effect = cache_values.get
         for cookie in [None, self.token(user_id=7)]:
@@ -233,7 +298,8 @@ class AuthSessionTests(unittest.TestCase):
                      patch.object(app_module, 'redis_client', cache):
                     response, _ = self.request('/', headers={'Authorization': 'Bearer sp_pat_synthetic'})
                 self.assertEqual(response.status_code, 200)
-                self.assertEqual(response.get_data(as_text=True), '<p>API user data</p>')
+                self.assertIn('API user board', response.get_data(as_text=True))
+                self.assertNotIn('Private session board', response.get_data(as_text=True))
 
     def test_standalone_refresh_still_rejects_invalid_tokens(self):
         with redirect_stdout(io.StringIO()):

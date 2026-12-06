@@ -131,7 +131,9 @@ def list_images(cursor, pin):
     for image in images:
         cached = cached_images.get(image['cached_image_id'], {})
         display_url = image['image_url']
-        if image['uses_cached_image'] and cached.get('cache_status') == 'cached' and cached.get('cached_filename'):
+        if display_url.startswith('/cached/gallery/') and image['preview_url']:
+            display_url = image['preview_url']
+        elif image['uses_cached_image'] and cached.get('cache_status') == 'cached' and cached.get('cached_filename'):
             display_url = '/cached/' + cached['cached_filename']
         result.append({
             'id': int(image['id']), 'image_url': image['image_url'],

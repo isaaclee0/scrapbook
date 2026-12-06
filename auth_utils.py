@@ -9,6 +9,7 @@ import secrets
 import hashlib
 from datetime import datetime, timedelta
 from typing import Optional, Dict
+from csrf import issue_csrf_token
 
 # Load configuration from environment
 JWT_SECRET_KEY = os.getenv('JWT_SECRET_KEY', 'your-secret-key-change-this')
@@ -40,7 +41,7 @@ def generate_magic_link_token(email: str) -> str:
     return token
 
 
-def generate_session_token(user_id: int, email: str) -> str:
+def generate_session_token(user_id: int, email: str, *, csrf_token: Optional[str] = None) -> str:
     """
     Generate a long-lived JWT token for session management
     
@@ -59,6 +60,8 @@ def generate_session_token(user_id: int, email: str) -> str:
         'iat': datetime.utcnow()
     }
     
+    if csrf_token:
+        payload['csrf_token'] = csrf_token
     token = jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
     return token
 
@@ -125,10 +128,10 @@ def refresh_session_token(old_token: str) -> Optional[str]:
     if not payload:
         return None
 
-    return refresh_verified_session(payload) or old_token
+    return refresh_verified_session(payload, old_token) or old_token
 
 
-def refresh_verified_session(payload: Dict) -> Optional[str]:
+def refresh_verified_session(payload: Dict, old_token: str) -> Optional[str]:
     """Refresh an already verified session payload, or return None if not due.
 
     Callers must first validate the signature, expiry, and session token type
@@ -142,7 +145,8 @@ def refresh_verified_session(payload: Dict) -> Optional[str]:
         
         # Refresh if less than 7 days until expiry
         if days_until_expiry < 7:
-            return generate_session_token(payload['user_id'], payload['email'])
+            return generate_session_token(payload['user_id'], payload['email'],
+                                          csrf_token=issue_csrf_token(old_token, payload))
     
     return None
 

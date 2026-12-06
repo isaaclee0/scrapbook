@@ -32,7 +32,7 @@ class GalleryImageUrlTests(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM pin_images').fetchone()[0], 0)
 
     def test_rejects_invalid_urls_without_mutation(self):
-        for url in ('', 'javascript:alert(1)', 'data:image/png;base64,AA==',
+        for url in ('', 'javascript:void(0)', 'data:image/png;base64,AA==',
                     'file:///tmp/image.png', '//example.test/image.png',
                     'https://', 'https://user:password@example.test/image.png',
                     'https://example.test/a\nb.png', 'https://example.test/a b.png',

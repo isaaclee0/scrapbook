@@ -62,27 +62,31 @@
     dropHint.textContent = 'Drop images to add';
     dropHint.hidden = true;
     surface.appendChild(dropHint);
-    const uploadToast = document.createElement('div');
-    uploadToast.className = 'gallery-upload-toast';
-    uploadToast.setAttribute('role', 'status');
-    uploadToast.setAttribute('aria-atomic', 'true');
-    uploadToast.innerHTML = '<span class="gallery-upload-icon" aria-hidden="true"></span><span></span>';
-    surface.appendChild(uploadToast);
-    let uploadToastTimer;
-    const uploadProgress = { pending: 0, added: 0, replaced: 0 };
+    const uploadFeedback = document.createElement('div');
+    const uploadSummary = document.createElement('p');
+    uploadSummary.setAttribute('role', 'status');
     const uploads = document.createElement('ul');
     uploads.className = 'gallery-upload-results';
-    uploads.setAttribute('aria-live', 'polite');
-    root.appendChild(uploads);
-    const status = document.createElement('div');
-    status.className = 'gallery-status';
-    status.setAttribute('role', 'status');
-    root.appendChild(status);
-    const imageError = document.createElement('div');
-    imageError.className = 'gallery-image-error';
-    imageError.hidden = true;
-    imageError.innerHTML = '<span>This image could not load.</span><button type="button">Retry image</button>';
-    surface.appendChild(imageError);
+    uploadFeedback.append(uploadSummary, uploads);
+    const uploadProgress = { pending: 0, added: 0, replaced: 0 };
+    let uploadNotice;
+    const reviewUploads = document.createElement('button');
+    reviewUploads.type = 'button';
+    reviewUploads.textContent = 'Review failed uploads';
+    reviewUploads.hidden = true;
+    reviewUploads.onclick = updateUploadFeedback;
+    root.appendChild(reviewUploads);
+    const retryAction = document.createElement('button');
+    retryAction.type = 'button';
+    retryAction.textContent = 'Retry action';
+    retryAction.hidden = true;
+    root.appendChild(retryAction);
+    const retryImage = document.createElement('button');
+    retryImage.type = 'button';
+    retryImage.textContent = 'Retry image';
+    retryImage.className = 'gallery-image-retry';
+    retryImage.hidden = true;
+    surface.appendChild(retryImage);
     const $ = selector => root.querySelector(selector);
     const current = () => images.find(item => String(item.id) === String(selectedId)) || null;
     const index = () => images.findIndex(item => String(item.id) === String(selectedId));
@@ -94,7 +98,7 @@
         const active = current(), position = index();
         const url = active ? readableSource(active) : placeholder;
         if (ready && (image.getAttribute('src') !== url || image.dataset.galleryImageId !== String(active?.id || ''))) {
-            imageError.hidden = true;
+            retryImage.hidden = true;
             image.src = url;
         }
         if (ready) image.dataset.originalUrl = active ? active.image_url : placeholder;
@@ -197,21 +201,31 @@
         }
         return data;
     }
-    function report(error, retry) {
-        status.replaceChildren();
-        const message = document.createElement('span');
-        message.textContent = error.message;
-        status.appendChild(message);
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = 'Retry action';
-        button.onclick = () => { status.replaceChildren(); retry(); };
-        status.appendChild(button);
+    async function report(error, retry) {
+        retryAction.hidden = true;
+        if (await showNotificationDialog(error.message, 'error', {action: 'Retry action'})) {
+            retry();
+        } else {
+            retryAction.onclick = () => { retryAction.hidden = true; retry(); };
+            retryAction.hidden = false;
+        }
     }
     async function load(initial = false) {
         const data = await request(endpoint);
         if (initial) selectedId = requestedId;
         apply(data);
+    }
+    async function loadWithRecovery(initial = false) {
+        try {
+            await load(initial);
+            retryAction.hidden = true;
+        } catch (error) {
+            if (!ready) {
+                root.setAttribute('aria-busy', 'false');
+                $('[data-gallery-position]').textContent = 'Images unavailable';
+            }
+            report(error, () => loadWithRecovery(initial));
+        }
     }
     function enqueue(operation) {
         pending = pending.then(async () => {
@@ -221,7 +235,7 @@
             finally { busy = false; render(); }
         });
         // Each operation handles and displays its own error. Keep the queue alive.
-        pending = pending.catch(error => report(error, () => load().catch(next => report(next, () => load()))));
+        pending = pending.catch(error => { report(error, () => loadWithRecovery()); });
         return pending;
     }
     async function save(url, options) {
@@ -239,7 +253,7 @@
         return enqueue(async () => {
             try {
                 await save(endpoint + '/manage', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-                status.replaceChildren();
+                retryAction.hidden = true;
             } catch (error) { report(error, () => manage(payload)); }
         });
     }
@@ -250,23 +264,22 @@
         [ids[position], ids[position + delta]] = [ids[position + delta], ids[position]];
         manage({ action: 'reorder', image_ids: ids });
     }
-    function showUploadToast(message, uploading = false) {
-        clearTimeout(uploadToastTimer);
-        uploadToast.lastElementChild.textContent = message;
-        uploadToast.firstElementChild.textContent = uploading ? '' : '✓';
-        uploadToast.classList.toggle('is-uploading', uploading);
-        uploadToast.classList.toggle('is-visible', Boolean(message));
-        if (message && !uploading) {
-            uploadToastTimer = setTimeout(() => uploadToast.classList.remove('is-visible'), 3000);
-        }
-    }
     function updateUploadFeedback() {
         const { pending, added, replaced } = uploadProgress;
-        if (pending) showUploadToast(pending === 1 ? 'Uploading image…' : `Uploading ${pending} images…`, true);
-        else if (added && replaced) showUploadToast('Images saved');
-        else if (added) showUploadToast(added === 1 ? 'Image added' : `${added} images added`);
-        else if (replaced) showUploadToast(replaced === 1 ? 'Image replaced' : `${replaced} images replaced`);
-        else showUploadToast('');
+        let message;
+        if (pending) message = pending === 1 ? 'Uploading image…' : `Uploading ${pending} images…`;
+        else if (added && replaced) message = 'Images saved';
+        else if (added) message = added === 1 ? 'Image added' : `${added} images added`;
+        else if (replaced) message = replaced === 1 ? 'Image replaced' : `${replaced} images replaced`;
+        else message = 'Upload failed';
+        uploadSummary.textContent = message;
+        reviewUploads.hidden = true;
+        if (!uploadNotice) {
+            uploadNotice = showNotificationDialog(uploadFeedback, 'info', {title: 'Image uploads'}).then(() => {
+                uploadNotice = null;
+                reviewUploads.hidden = !uploads.childElementCount;
+            });
+        }
     }
     function uploadFiles(files, replaceId = null) {
         Array.from(files).forEach(file => {
@@ -274,7 +287,7 @@
             const attempt = () => {
                 if (!uploadProgress.pending) { uploadProgress.added = 0; uploadProgress.replaced = 0; }
                 uploadProgress.pending++;
-                if (row.contains(document.activeElement)) root.focus({ preventScroll: true });
+                if (row.contains(document.activeElement)) uploadFeedback.closest('dialog')?.querySelector('[autofocus]').focus();
                 row.remove();
                 updateUploadFeedback();
                 return enqueue(async () => {
@@ -459,7 +472,7 @@
                 try {
                     await save(endpoint, { method: 'POST', body: data });
                     dialog.close();
-                    showUploadToast('Image added');
+                    showNotificationDialog('Image added', 'success');
                 } catch (failure) {
                     showError(failure.message);
                     form.querySelectorAll('button, input').forEach(control => { control.disabled = false; });
@@ -657,22 +670,32 @@
         if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.5) navigate(dx < 0 ? 1 : -1);
     });
     surface.addEventListener('pointercancel', () => { gesture = null; });
-    image.onerror = () => {
+    image.onerror = async () => {
         const active = current();
-        if (!active) return;
+        if (!active) {
+            if (!ready && image.dataset.originalUrl && image.getAttribute('src') !== image.dataset.originalUrl) {
+                image.src = image.dataset.originalUrl;
+            }
+            return;
+        }
         const display = active.display_url || active.image_url;
         const key = displayKey(active);
         if (image.getAttribute('src') === display && display !== active.image_url && !missingDisplaySources.has(key)) {
             missingDisplaySources.add(key);
-            imageError.hidden = true;
+            retryImage.hidden = true;
             image.src = active.image_url;
             return;
         }
-        imageError.hidden = false;
+        if (!retryImage.hidden) return;
+        const retry = await showNotificationDialog('This image could not load.', 'error', {action: 'Retry image'});
+        if (current() && displayKey(current()) === key && !image.naturalWidth) {
+            if (retry) retryImage.onclick();
+            else retryImage.hidden = false;
+        }
     };
-    image.onload = () => { imageError.hidden = true; };
-    imageError.querySelector('button').onclick = () => {
-        imageError.hidden = true;
+    image.onload = () => { retryImage.hidden = true; };
+    retryImage.onclick = () => {
+        retryImage.hidden = true;
         const source = readableUrl() || placeholder;
         const key = current() ? displayKey(current()) : null;
         image.removeAttribute('src');
@@ -692,5 +715,5 @@
         }
     };
     render();
-    load(true).catch(error => { root.setAttribute('aria-busy', 'false'); $('[data-gallery-position]').textContent = 'Images unavailable'; report(error, () => load(true).catch(next => report(next, () => load(true)))); });
+    loadWithRecovery(true);
 })();

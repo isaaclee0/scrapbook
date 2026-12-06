@@ -10,16 +10,16 @@
         
         <div class="dialog-body">
             <div class="input-section">
-                <label for="content-input">Paste image, image URL, or website URL</label>
-                <input type="text" id="content-input" placeholder="Paste here...">
-                <div class="preview-container" id="preview-container" style="display: none;">
-                    <img id="image-preview" src="" alt="Preview">
+                <label for="page-content-input">Paste image, image URL, or website URL</label>
+                <input type="text" id="page-content-input" placeholder="Paste here...">
+                <div class="preview-container" id="page-preview-container" style="display: none;">
+                    <img id="page-image-preview" src="" alt="Preview">
                 </div>
             </div>
 
-            <div class="website-scrape-results" id="website-scrape-results" style="display: none;">
+            <div class="website-scrape-results" id="page-website-scrape-results" style="display: none;">
                 <h3>Select an image from the website:</h3>
-                <div class="image-grid" id="scraped-images-grid"></div>
+                <div class="image-grid" id="page-scraped-images-grid"></div>
             </div>
 
             <div class="no-images-options" id="no-images-options" style="display: none;">
@@ -35,7 +35,7 @@
                         <div class="option-title">Upload Image</div>
                         <div class="option-description">Upload your own image</div>
                     </div>
-                    <div class="option-card" onclick="useDefaultImage()">
+                    <div class="option-card" id="choose-default-image">
                         <div class="option-icon">🖼️</div>
                         <div class="option-title">Default Image</div>
                         <div class="option-description">Use default pin image</div>
@@ -46,12 +46,12 @@
             <div class="color-picker-section" id="color-picker-section" style="display: none;">
                 <h3>Choose a color:</h3>
                 <div class="color-picker-container">
-                    <input type="color" id="color-picker" value="#3b82f6">
+                    <input type="color" id="page-color-picker" value="#3b82f6">
                     <div class="color-preview" id="color-preview"></div>
                 </div>
                 <div class="color-actions">
                     <button class="cancel-color-btn" onclick="hideColorPicker()">Cancel</button>
-                    <button class="use-color-btn" onclick="useSelectedColor()">Use Color</button>
+                    <button class="use-color-btn">Use Color</button>
                 </div>
             </div>
 
@@ -70,10 +70,10 @@
                 </div>
             </div>
 
-            <div class="details-section" id="details-section" style="display: none;">
+            <div class="details-section" id="page-details-section" style="display: none;">
                 <div class="input-group">
-                    <label for="title-input">Title</label>
-                    <input type="text" id="title-input" placeholder="Enter a title...">
+                    <label for="page-title-input">Title</label>
+                    <input type="text" id="page-title-input" placeholder="Enter a title...">
                 </div>
 
                 <div class="input-group">
@@ -94,8 +94,8 @@
                 </div>
 
                 <div class="input-group">
-                    <label for="notes-input">Notes</label>
-                    <textarea id="notes-input" placeholder="Add notes..."></textarea>
+                    <label for="page-notes-input">Notes</label>
+                    <textarea id="page-notes-input" placeholder="Add notes..."></textarea>
                 </div>
             </div>
         </div>
@@ -191,7 +191,7 @@ textarea {
     text-align: center;
 }
 
-#image-preview {
+#page-image-preview {
     max-width: 100%;
     max-height: 300px;
     border-radius: 4px;
@@ -312,7 +312,7 @@ button {
     margin: 15px 0;
 }
 
-#color-picker {
+#page-color-picker {
     width: 60px;
     height: 60px;
     border: none;
@@ -406,12 +406,13 @@ button {
 
 <script>
 document.addEventListener('DOMContentLoaded', function() {
-    const contentInput = document.getElementById('content-input');
-    const previewContainer = document.getElementById('preview-container');
-    const imagePreview = document.getElementById('image-preview');
-    const websiteScrapeResults = document.getElementById('website-scrape-results');
-    const detailsSection = document.getElementById('details-section');
+    const contentInput = document.getElementById('page-content-input');
+    const previewContainer = document.getElementById('page-preview-container');
+    const imagePreview = document.getElementById('page-image-preview');
+    const websiteScrapeResults = document.getElementById('page-website-scrape-results');
+    const detailsSection = document.getElementById('page-details-section');
     const saveButton = document.querySelector('.save-button');
+    const titleInput = document.getElementById('page-title-input');
     const boardSelect = document.getElementById('board-select');
     const sectionSelect = document.getElementById('section-select');
     const closeButton = document.querySelector('.close-button');
@@ -419,7 +420,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const noImagesOptions = document.getElementById('no-images-options');
     const colorPickerSection = document.getElementById('color-picker-section');
     const imageUploadSection = document.getElementById('image-upload-section');
-    const colorPicker = document.getElementById('color-picker');
+    const colorPicker = document.getElementById('page-color-picker');
     const colorPreview = document.getElementById('color-preview');
     const uploadArea = document.getElementById('upload-area');
     const imageUploadInput = document.getElementById('image-upload-input');
@@ -434,7 +435,7 @@ document.addEventListener('DOMContentLoaded', function() {
             } else {
                 // Show loading state
                 websiteScrapeResults.style.display = 'block';
-                const grid = document.getElementById('scraped-images-grid');
+                const grid = document.getElementById('page-scraped-images-grid');
                 grid.innerHTML = '<div class="loading-message">Scraping website for images...</div>';
                 
                 try {
@@ -484,7 +485,7 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     function showScrapedImages(images) {
-        const grid = document.getElementById('scraped-images-grid');
+        const grid = document.getElementById('page-scraped-images-grid');
         grid.innerHTML = '';
         
         images.forEach(image => {
@@ -519,11 +520,13 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 
     function updateSaveButton() {
-        const hasImage = imagePreview.src;
-        const hasTitle = document.getElementById('title-input').value.trim();
+        const hasImage = imagePreview.getAttribute('src');
+        const hasTitle = titleInput.value.trim();
         const hasBoard = boardSelect.value;
         saveButton.disabled = !(hasImage && hasTitle && hasBoard);
     }
+
+    titleInput.addEventListener('input', updateSaveButton);
 
     // Close dialog
     function closeDialog() {
@@ -536,11 +539,11 @@ document.addEventListener('DOMContentLoaded', function() {
     // Save content
     saveButton.addEventListener('click', async function() {
         const content = {
-            image_url: imagePreview.src,
-            title: document.getElementById('title-input').value,
+            image_url: imagePreview.getAttribute('src'),
+            title: titleInput.value,
             board_id: boardSelect.value,
             section_id: sectionSelect.value || null,
-            notes: document.getElementById('notes-input').value,
+            notes: document.getElementById('page-notes-input').value,
             source_url: contentInput.value.trim()
         };
 
@@ -578,6 +581,21 @@ document.addEventListener('DOMContentLoaded', function() {
     // Color picker functionality
     colorPicker.addEventListener('input', function() {
         colorPreview.style.background = this.value;
+    });
+
+    document.querySelector('.use-color-btn').addEventListener('click', function() {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 400;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = colorPicker.value;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        showImagePreview(canvas.toDataURL('image/png'));
+        colorPickerSection.style.display = 'none';
+    });
+
+    document.getElementById('choose-default-image').addEventListener('click', function() {
+        showImagePreview('/static/images/default_pin.png');
+        noImagesOptions.style.display = 'none';
     });
 
     // Image upload functionality
@@ -618,14 +636,14 @@ document.addEventListener('DOMContentLoaded', function() {
             };
             reader.readAsDataURL(file);
         } else {
-            showToast('Please select an image file.');
+            showNotificationDialog('Please select an image file.');
         }
     }
 });
 
 // Global functions for the new options
 function showNoImagesOptions() {
-    document.getElementById('website-scrape-results').style.display = 'none';
+    document.getElementById('page-website-scrape-results').style.display = 'none';
     document.getElementById('no-images-options').style.display = 'block';
 }
 
@@ -639,21 +657,6 @@ function hideColorPicker() {
     document.getElementById('no-images-options').style.display = 'block';
 }
 
-function useSelectedColor() {
-    const color = document.getElementById('color-picker').value;
-    // Create a data URL for the solid color
-    const canvas = document.createElement('canvas');
-    canvas.width = 400;
-    canvas.height = 400;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = color;
-    ctx.fillRect(0, 0, 400, 400);
-    
-    const dataUrl = canvas.toDataURL('image/png');
-    showImagePreview(dataUrl);
-    hideColorPicker();
-}
-
 function showImageUpload() {
     document.getElementById('no-images-options').style.display = 'none';
     document.getElementById('image-upload-section').style.display = 'block';
@@ -664,9 +667,5 @@ function hideImageUpload() {
     document.getElementById('no-images-options').style.display = 'block';
 }
 
-function useDefaultImage() {
-    showImagePreview('/static/images/default_pin.png');
-    document.getElementById('no-images-options').style.display = 'none';
-}
 </script>
 {% endblock %} 

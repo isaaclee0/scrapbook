@@ -28,7 +28,8 @@
         <div class="pin-body">
             <div class="pin-gallery" data-pin-gallery data-pin-id="{{ pin.id }}">
                 <div class="pin-image-container">
-                    <img src="{{ display_image_url }}" alt="{{ pin.title }}" class="pin-image" data-original-url="{{ pin.image_url }}">
+                    <img src="{{ pin.cover_preview_url if pin.image_url.startswith('/cached/gallery/') and pin.cover_preview_url else display_image_url }}" alt="{{ pin.title }}" class="pin-image" data-original-url="{{ pin.image_url }}"
+                         onerror="handlePinImageError(this)">
                     <div class="image-hover-controls">
                         <button class="image-control-btn fullscreen-btn" onclick="openFullscreen()" title="Fullscreen" aria-label="Fullscreen selected image">
                             <i class="fas fa-expand"></i>
@@ -1475,12 +1476,12 @@ function moveToBoard(pinId, boardId) {
             if (PIN_OVERLAY_EMBEDDED) closePinView();
             else window.location.reload();
         } else {
-            showToast('Failed to move pin: ' + data.error);
+            showNotificationDialog('Failed to move pin: ' + data.error);
         }
     })
     .catch(error => {
         console.error('Error:', error);
-        showToast('An error occurred while moving the pin');
+        showNotificationDialog('An error occurred while moving the pin');
     });
 }
 
@@ -1499,12 +1500,12 @@ function moveToSection(pinId, sectionId) {
             if (PIN_OVERLAY_EMBEDDED) closePinView();
             else window.location.reload();
         } else {
-            showToast('Failed to move pin: ' + data.error);
+            showNotificationDialog('Failed to move pin: ' + data.error);
         }
     })
     .catch(error => {
         console.error('Error:', error);
-        showToast('An error occurred while moving the pin');
+        showNotificationDialog('An error occurred while moving the pin');
     });
 }
 
@@ -1529,12 +1530,12 @@ function savePin() {
             if (PIN_OVERLAY_EMBEDDED) closePinView();
             else window.location.href = `/board/${boardId}`;
         } else {
-            showToast('Failed to save changes: ' + data.error);
+            showNotificationDialog('Failed to save changes: ' + data.error);
         }
     })
     .catch(error => {
         console.error('Error:', error);
-        showToast('An error occurred while saving changes');
+        showNotificationDialog('An error occurred while saving changes');
     });
 }
 
@@ -1568,19 +1569,27 @@ function deletePin(pinId) {
                 window.location.href = `/board/${targetBoardId}`;
             }
         } else {
-            showToast('Failed to delete pin: ' + data.error);
+            showNotificationDialog('Failed to delete pin: ' + data.error);
         }
     })
     .catch(error => {
         console.error('Error:', error);
-        showToast('An error occurred while deleting the pin');
+        showNotificationDialog('An error occurred while deleting the pin');
     });
+}
+
+function selectedCoverUrl() {
+    const gallery = window.pinGallery;
+    const original = gallery?.current()?.image_url;
+    // Board and section covers can outlive this attachment. Keep the durable
+    // original reference for uploads and the working cache URL for remote pins.
+    return original?.startsWith('/cached/gallery/') ? original : gallery?.readableUrl() || {{ display_image_url|tojson }};
 }
 
 function setAsBoardImage() {
     const pinId = {{ pin.id }};
     const boardId = {{ pin.board_id }};
-    const imageUrl = window.pinGallery?.readableUrl() || {{ display_image_url|tojson }};
+    const imageUrl = selectedCoverUrl();
     
     // Close the tools menu
     const toolsMenu = document.getElementById('toolsMenu');
@@ -1608,10 +1617,10 @@ function setAsSectionImage() {
     const pinId = {{ pin.id }};
     const sectionId = {{ pin.section_id if pin.section_id else 'null' }};
     const sectionName = {{ (pin.section_name if pin.section_name else '')|tojson }};
-    const imageUrl = window.pinGallery?.readableUrl() || {{ display_image_url|tojson }};
+    const imageUrl = selectedCoverUrl();
     
     if (!sectionId) {
-        showToast('This pin is not in a section.');
+        showNotificationDialog('This pin is not in a section.');
         return;
     }
     
@@ -1653,14 +1662,14 @@ function confirmSetSectionImage(sectionId, imageUrl) {
     .then(response => response.json())
     .then(data => {
         if (data.success) {
-            showToast('Section cover updated successfully!', 'success');
+            showNotificationDialog('Section cover updated successfully!', 'success');
         } else {
-            showToast(data.error || 'Failed to set section cover', 'error');
+            showNotificationDialog(data.error || 'Failed to set section cover', 'error');
         }
     })
     .catch(error => {
         console.error('Error:', error);
-        showToast('An error occurred while setting the section cover', 'error');
+        showNotificationDialog('An error occurred while setting the section cover', 'error');
     });
 }
 
@@ -1680,14 +1689,14 @@ function confirmSetBoardImage(boardId, imageUrl) {
     .then(response => response.json())
     .then(data => {
         if (data.success) {
-            showToast('Board image updated successfully!', 'success');
+            showNotificationDialog('Board image updated successfully!', 'success');
         } else {
-            showToast(data.error || 'Failed to set board image', 'error');
+            showNotificationDialog(data.error || 'Failed to set board image', 'error');
         }
     })
     .catch(error => {
         console.error('Error:', error);
-        showToast('An error occurred while setting the board image', 'error');
+        showNotificationDialog('An error occurred while setting the board image', 'error');
     });
 }
 
@@ -1733,7 +1742,7 @@ function savePinRenamedSection() {
     const sectionId = document.getElementById('pinRenameSectionId').value;
     const newName = document.getElementById('pinRenameSectionName').value.trim();
     if (!newName) {
-        showToast('Please enter a section name');
+        showNotificationDialog('Please enter a section name');
         return;
     }
     const saveBtn = document.querySelector('#pinRenameSectionModal .primary-button');
@@ -1751,10 +1760,10 @@ function savePinRenamedSection() {
                 if (PIN_OVERLAY_EMBEDDED) closePinView();
                 else window.location.reload();
             } else {
-                showToast(data.error || 'Failed to rename section');
+                showNotificationDialog(data.error || 'Failed to rename section');
             }
         })
-        .catch(() => showToast('Failed to rename section'))
+        .catch(() => showNotificationDialog('Failed to rename section'))
         .finally(() => {
             saveBtn.disabled = false;
         });
@@ -1763,7 +1772,7 @@ function savePinRenamedSection() {
 function createNewBoard() {
     const boardName = document.getElementById('newBoardName').value.trim();
     if (!boardName) {
-        showToast('Please enter a board name');
+        showNotificationDialog('Please enter a board name');
         return;
     }
     const createBtn = document.querySelector('#newBoardModal .primary-button');
@@ -1780,10 +1789,10 @@ function createNewBoard() {
             hideNewBoardForm();
             moveToBoard(pinId, data.board_id);
         } else {
-            showToast(data.error || 'Failed to create board');
+            showNotificationDialog(data.error || 'Failed to create board');
         }
     })
-    .catch(() => showToast('Failed to create board'))
+    .catch(() => showNotificationDialog('Failed to create board'))
     .finally(() => {
         createBtn.disabled = false;
         createBtn.textContent = 'Create';
@@ -1793,7 +1802,7 @@ function createNewBoard() {
 function createNewSection() {
     const sectionName = document.getElementById('newSectionName').value.trim();
     if (!sectionName) {
-        showToast('Please enter a section name');
+        showNotificationDialog('Please enter a section name');
         return;
     }
     
@@ -1801,7 +1810,7 @@ function createNewSection() {
     const boardId = {{ pin.board_id }};
     
     if (!boardId) {
-        showToast('Could not determine board ID');
+        showNotificationDialog('Could not determine board ID');
         return;
     }
     
@@ -1819,12 +1828,12 @@ function createNewSection() {
             hideNewSectionForm();
             moveToSection({{ pin.id }}, data.section.id);
         } else {
-            showToast(data.error || 'Failed to create section');
+            showNotificationDialog(data.error || 'Failed to create section');
         }
     })
     .catch(err => {
         console.error('Error creating section:', err);
-        showToast('Failed to create section');
+        showNotificationDialog('Failed to create section');
     })
     .finally(() => {
         createBtn.disabled = false;
@@ -1861,7 +1870,7 @@ function saveTitle() {
     if (titleElement && editButton && saveButton) {
         const newTitle = titleElement.textContent.trim();
         if (!newTitle) {
-            showToast('Title cannot be empty');
+            showNotificationDialog('Title cannot be empty');
             return;
         }
         
@@ -1887,14 +1896,14 @@ function saveTitle() {
                 titleElement.textContent = newTitle;
                 notifyPinOverlay('changed', 'updated');
             } else {
-                showToast('Failed to update title');
+                showNotificationDialog('Failed to update title');
                 // Revert to original title
                 titleElement.textContent = {{ pin.title|tojson }};
             }
         })
         .catch(error => {
             console.error('Error:', error);
-            showToast('Failed to update title');
+            showNotificationDialog('Failed to update title');
             // Revert to original title
             titleElement.textContent = {{ pin.title|tojson }};
         });
@@ -1951,7 +1960,7 @@ function saveUrl() {
     
     const newUrl = urlEdit.value.trim();
     if (!newUrl) {
-        showToast('URL cannot be empty');
+        showNotificationDialog('URL cannot be empty');
         return;
     }
     
@@ -1959,7 +1968,7 @@ function saveUrl() {
     try {
         new URL(newUrl);
     } catch {
-        showToast('Please enter a valid URL');
+        showNotificationDialog('Please enter a valid URL');
         return;
     }
     
@@ -1994,14 +2003,14 @@ function saveUrl() {
             saveButton.innerHTML = '<i class="fas fa-check"></i> Save';
             notifyPinOverlay('changed', 'updated');
         } else {
-            showToast(data.error || 'Failed to update URL');
+            showNotificationDialog(data.error || 'Failed to update URL');
             saveButton.disabled = false;
             saveButton.innerHTML = '<i class="fas fa-check"></i> Save';
         }
     })
     .catch(error => {
         console.error('Error:', error);
-        showToast('Failed to update URL');
+        showNotificationDialog('Failed to update URL');
         saveButton.disabled = false;
         saveButton.innerHTML = '<i class="fas fa-check"></i> Save';
     });
@@ -2039,7 +2048,7 @@ async function searchGoogleImage() {
         if (!response.ok || !data.google_search_url) throw new Error(data.error || 'Could not generate image search link');
         window.open(data.google_search_url, '_blank', 'noopener');
     } catch (error) {
-        showToast(error.message || 'Could not open Google image search.');
+        showNotificationDialog(error.message || 'Could not open Google image search.');
     }
 }
 
@@ -2086,7 +2095,7 @@ function checkUrlNow() {
             if (PIN_OVERLAY_EMBEDDED) closePinView();
             else window.location.reload();
         } else {
-            showToast('Error checking URL: ' + (data.error || 'Unknown error'));
+            showNotificationDialog('Error checking URL: ' + (data.error || 'Unknown error'));
             if (checkBtn) {
                 checkBtn.disabled = false;
                 checkBtn.innerHTML = originalBtnHTML;
@@ -2098,7 +2107,7 @@ function checkUrlNow() {
     })
     .catch(error => {
         console.error('Error:', error);
-        showToast('Error checking URL');
+        showNotificationDialog('Error checking URL');
         if (checkBtn) {
             checkBtn.disabled = false;
             checkBtn.innerHTML = originalBtnHTML;
@@ -2131,7 +2140,7 @@ function checkForArchive() {
             if (data.archived) {
                 // Archive found! Update the UI
                 notifyPinOverlay('changed', 'updated');
-                statusMsg.textContent = '✅ Archive found on Wayback Machine!';
+                showNotificationDialog('Archive found on Wayback Machine.', 'success');
                 archiveSection.innerHTML = `
                     <p>✅ This link is archived on Wayback Machine:</p>
                     <a href="${data.archive_url}" class="archive-link" target="_blank" rel="noopener noreferrer">
@@ -2141,20 +2150,23 @@ function checkForArchive() {
                 `;
             } else {
                 // No archive found
-                statusMsg.textContent = '❌ No archive found on Wayback Machine.';
+                statusMsg.textContent = '';
+                showNotificationDialog('No archive found on Wayback Machine.', 'info', {title: 'Archive search'});
                 btn.disabled = false;
                 btn.innerHTML = '<i class="fas fa-search"></i> Check Again';
             }
         } else {
             // Error occurred
-            statusMsg.textContent = '⚠️ Error checking archive: ' + (data.error || 'Unknown error');
+            statusMsg.textContent = '';
+            showNotificationDialog(data.error || 'Could not check the archive.');
             btn.disabled = false;
             btn.innerHTML = '<i class="fas fa-search"></i> Check Wayback Machine';
         }
     })
     .catch(error => {
         console.error('Error:', error);
-        statusMsg.textContent = '⚠️ Failed to check Wayback Machine';
+        statusMsg.textContent = '';
+        showNotificationDialog('Could not check the Wayback Machine.');
         btn.disabled = false;
         btn.innerHTML = '<i class="fas fa-search"></i> Check Wayback Machine';
     });
@@ -2169,7 +2181,7 @@ function checkForArchive() {
 window.createNewSection = function() {
     const sectionName = document.getElementById('newSectionName').value.trim();
     if (!sectionName) {
-        showToast('Please enter a section name');
+        showNotificationDialog('Please enter a section name');
         return;
     }
     
@@ -2177,7 +2189,7 @@ window.createNewSection = function() {
     const boardId = {{ pin.board_id }};
     
     if (!boardId) {
-        showToast('Could not determine board ID');
+        showNotificationDialog('Could not determine board ID');
         return;
     }
     
@@ -2198,12 +2210,12 @@ window.createNewSection = function() {
             hideNewSectionForm();
             moveToSection({{ pin.id }}, data.section.id);
         } else {
-            showToast(data.error || 'Failed to create section');
+            showNotificationDialog(data.error || 'Failed to create section');
         }
     })
     .catch(err => {
         console.error('Error creating section:', err);
-        showToast('Failed to create section');
+        showNotificationDialog('Failed to create section');
     })
     .finally(() => {
         if (createBtn) {

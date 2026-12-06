@@ -87,7 +87,7 @@ test('dimension and colour reports identify the measured cover', async ({ page }
   const dimensionStart = source.indexOf('    function reportImageDimensions(');
   const dimensions = source.slice(dimensionStart, source.indexOf('</script>', dimensionStart));
   const colorStart = source.indexOf('    function saveColorsToDatabase(');
-  const colors = source.slice(colorStart, source.indexOf('    function checkAndStartUrlHealthChecking', colorStart));
+  const colors = source.slice(colorStart, source.indexOf('    async function checkAndStartUrlHealthChecking', colorStart));
   await page.locator('.pin-image').evaluate(image => { Object.defineProperty(image, 'naturalWidth', { value: 400 }); Object.defineProperty(image, 'naturalHeight', { value: 1200 }); });
   await page.evaluate(({ dimensions, colors }) => {
     window.devLog = window.devWarn = () => {};
@@ -99,4 +99,73 @@ test('dimension and colour reports identify the measured cover', async ({ page }
     { pathname: '/save-pin-colors/42', data: { dominant_color_1: '#abcdef', dominant_color_2: '#fedcba', image_url: '/cover.svg' } },
     { pathname: '/save-pin-dimensions/42', data: { width: 400, height: 1200, image_url: '/cover.svg' } }
   ]);
+});
+
+test('processed boards hand one count summary directly to URL health checking', async ({ page }) => {
+  const requests = [];
+  await page.route('**/api/board-status/9*', route => {
+    requests.push(new URL(route.request().url()).search);
+    return route.fulfill({ json: { success: true, total_pins: 1000, extracted_count: 1000,
+      uncached_count: 0, cached_count: 1000, pins_with_links: 2, health_checked_count: 1 } });
+  });
+  const source = boardSource();
+  const startup = source.slice(source.indexOf('    function fetchBoardStatus('), source.indexOf('    function startImageCaching('));
+  const health = source.slice(source.indexOf('    async function checkAndStartUrlHealthChecking('), source.indexOf('    function startUrlHealthChecking('));
+  await page.evaluate(script => {
+    window.processingState = {};
+    window.getBoardId = () => 9;
+    window.devLog = window.devWarn = window.devError = window.updateProcessingStatus = () => {};
+    window.startUrlHealthChecking = () => { window.healthStarted = true; };
+    window.eval(script);
+    window.startAutomaticProcessing();
+  }, startup + health);
+  await expect.poll(() => page.evaluate(() => window.healthStarted)).toBe(true);
+  expect(requests).toEqual(['?summary=1']);
+  // After a background phase has run, a fresh snapshot is required.
+  await page.evaluate(() => window.checkAndStartUrlHealthChecking());
+  expect(requests).toEqual(['?summary=1', '?summary=1']);
+});
+
+test('earlier pages preserve the visible pin or the controls above the grid', async ({ page }) => {
+  await page.setContent(`<div style="height:400px">Sections</div>
+    <button id="boardPageBefore">Load earlier pins</button>
+    <div id="pinsGrid" data-first-cursor="5:" data-last-cursor="6:"></div>
+    <button id="boardPageAfter" hidden>Load more pins</button><footer style="height:1500px"></footer>`);
+  await page.route('**/api/board/9/pins?**', route => {
+    const cursor = new URL(route.request().url()).searchParams.get('before');
+    const start = cursor === '5:' ? 3 : 1;
+    return route.fulfill({ json: { pins: [{id: start}, {id: start + 1}],
+      first_cursor: start + ':', has_more: start > 1 } });
+  });
+  const source = boardSource();
+  const paging = source.slice(source.indexOf('    function initializeBoardPaging('), source.indexOf('    // Create a pin card element'));
+  await page.evaluate(paging => {
+    window.activeSectionFilter = 'all';
+    window.getBoardId = () => 9;
+    window.createBoardPinCard = ({id}) => {
+      const card = document.createElement('article');
+      card.className = 'pin-card';
+      card.id = 'pin-' + id;
+      card.style.height = '200px';
+      return card;
+    };
+    const grid = document.getElementById('pinsGrid');
+    grid.append(...[5, 6].map(id => window.createBoardPinCard({id})));
+    window.eval(paging);
+    window.initializeBoardPaging();
+    document.getElementById('boardPageBefore').click();
+  }, paging);
+  await expect(page.locator('.pin-card')).toHaveCount(4);
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+  const top = await page.locator('#pin-4').evaluate(card => {
+    window.scrollTo(0, card.offsetTop - 50);
+    const top = card.getBoundingClientRect().top;
+    document.getElementById('boardPageBefore').click();
+    return top;
+  });
+  await expect(page.locator('.pin-card')).toHaveCount(6);
+  await expect(page.locator('#boardPageBefore')).toBeHidden();
+  expect(await page.locator('#pin-4').evaluate(card => card.getBoundingClientRect().top)).toBeCloseTo(top, 0);
+  expect(await page.locator('.pin-card').evaluateAll(cards => cards.map(card => card.id)))
+    .toEqual(['pin-1', 'pin-2', 'pin-3', 'pin-4', 'pin-5', 'pin-6']);
 });

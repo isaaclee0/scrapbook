@@ -519,6 +519,10 @@
         justify-content: center;
     }
 
+    .button[hidden] {
+        display: none;
+    }
+
     .primary-button {
         background-color: #2980b9;
         color: white;
@@ -848,7 +852,8 @@
         {% endif %}
     </div>
 
-    <div class="masonry-grid" id="pinsGrid">
+    <button type="button" id="boardPageBefore" class="button secondary-button"{% if not initial_offset %} hidden{% endif %}>Load earlier pins</button>
+    <div class="masonry-grid" id="pinsGrid" data-first-cursor="{{ first_cursor }}" data-last-cursor="{{ last_cursor }}">
         {% for pin in pins %}
         <div class="pin-card bg-white rounded-xl shadow-sm hover:shadow-lg transition-all duration-300 overflow-hidden group"
             data-section-id="{{ pin.section_id or '' }}" {% if pin.dominant_color_1 and pin.dominant_color_2 %}
@@ -906,6 +911,7 @@
         </div>
         {% endfor %}
     </div>
+    <button type="button" id="boardPageAfter" class="button secondary-button"{% if (initial_offset|default(0)) + pins|length >= total_pin_count %} hidden{% endif %}>Load more pins</button>
     <script src="{{ url_for('static', filename='js/masonry.js') }}"></script>
     <script>
         // Runs synchronously during parsing so the first paint already shows
@@ -1213,7 +1219,7 @@
     function renameBoard() {
         const newName = document.getElementById('newBoardName').value.trim();
         if (!newName) {
-            showToast('Please enter a board name');
+            showNotificationDialog('Please enter a board name');
             return;
         }
 
@@ -1231,19 +1237,19 @@
                 if (data.success) {
                     location.reload();
                 } else {
-                    showToast('Failed to rename board');
+                    showNotificationDialog('Failed to rename board');
                 }
             })
             .catch(error => {
                 devError('Error:', error);
-                showToast('Failed to rename board');
+                showNotificationDialog('Failed to rename board');
             });
     }
 
     function moveBoard() {
         const targetBoardId = document.getElementById('targetBoardSelect').value;
         if (!targetBoardId) {
-            showToast('Please select a target board');
+            showNotificationDialog('Please select a target board');
             return;
         }
 
@@ -1261,12 +1267,12 @@
                 if (data.success) {
                     window.location.href = `/board/${targetBoardId}`;
                 } else {
-                    showToast('Failed to move board');
+                    showNotificationDialog('Failed to move board');
                 }
             })
             .catch(error => {
                 devError('Error:', error);
-                showToast('Failed to move board');
+                showNotificationDialog('Failed to move board');
             });
     }
 
@@ -1282,18 +1288,18 @@
                 if (data.success) {
                     window.location.href = '/';
                 } else {
-                    showToast('Failed to delete board');
+                    showNotificationDialog('Failed to delete board');
                 }
             })
             .catch(error => {
                 devError('Error:', error);
-                showToast('Failed to delete board');
+                showNotificationDialog('Failed to delete board');
             });
     }
 
     // Initialize the board
     document.addEventListener('DOMContentLoaded', function () {
-        initializeSectionFiltering();
+        initializeBoardPaging();
         initializeBoardManagement();
 
         (function () {
@@ -1329,16 +1335,6 @@
         const urlParams = new URLSearchParams(window.location.search);
         const hasHighlight = urlParams.get('highlight');
 
-        // Set up lazy loading for board pins (if not featured/fully loaded)
-        const isFeatured = {% if is_featured %}true{% else %}false{% endif %};
-    const totalPinCount = {{ total_pin_count or 0 }};
-    const initialPinCount = {{ pins| length if pins else 0 }};
-
-    if (!isFeatured && totalPinCount > initialPinCount) {
-        // Set up infinite scroll for loading more pins
-        setupBoardPinsLazyLoad(initialPinCount, totalPinCount);
-    }
-
     if (hasHighlight) {
         // For highlight navigation, delay other operations to ensure layout is stable
         // Don't restore scroll position when highlighting - we'll scroll to the pin instead
@@ -1365,7 +1361,7 @@
         boardContent: document.getElementById('boardPageContent'),
         backgroundContent: document.getElementById('appBackgroundContent'),
         refreshPinCard: refreshBoardPinCard,
-        showToast: window.showToast,
+        showNotificationDialog: window.showNotificationDialog,
         readyTimeoutMs: 8000
     });
     window.pinOverlayController.syncFromLocation();
@@ -1431,60 +1427,93 @@
         }
     }
 
-    // Infinite scroll for loading more pins on board page
-    function setupBoardPinsLazyLoad(initialCount, totalCount) {
-        let currentOffset = initialCount;
-        let isLoading = false;
-        const boardId = getBoardId();
+    function initializeBoardPaging() {
+        const grid = document.getElementById('pinsGrid');
+        const previous = document.getElementById('boardPageBefore');
+        const next = document.getElementById('boardPageAfter');
+        let first = grid.dataset.firstCursor, last = grid.dataset.lastCursor;
+        let pending = null;
 
-        let scrollThrottle = null;
-        function handleScroll() {
-            if (scrollThrottle || isLoading) return;
-
-            scrollThrottle = setTimeout(() => {
-                scrollThrottle = null;
-
-                // Check if user is near bottom of page (within 500px)
-                const scrollPosition = window.innerHeight + window.scrollY;
-                const pageHeight = document.documentElement.scrollHeight;
-                const distanceFromBottom = pageHeight - scrollPosition;
-
-                // Load more when within 500px of bottom and there are more pins
-                if (distanceFromBottom < 500 && currentOffset < totalCount && !isLoading) {
-                    isLoading = true;
-
-                    const sectionParam = (typeof activeSectionFilter !== 'undefined' && activeSectionFilter !== 'all')
-                        ? `&section_id=${activeSectionFilter}`
-                        : '';
-                    fetch(`/api/board/${boardId}/pins?offset=${currentOffset}&limit=40${sectionParam}`)
-                        .then(response => response.json())
-                        .then(data => {
-                            if (data.success && data.pins && data.pins.length > 0) {
-                                const pinsGrid = document.getElementById('pinsGrid');
-                                if (pinsGrid) {
-                                    data.pins.forEach(pin => {
-                                        pinsGrid.appendChild(createBoardPinCard(pin));
-                                    });
-
-                                    if (typeof applyCurrentSectionFilter === 'function') {
-                                        applyCurrentSectionFilter();
-                                    }
-
-                                    currentOffset += data.pins.length;
-                                }
-                            }
-                        })
-                        .catch(error => {
-                            console.error('Error loading more pins:', error);
-                        })
-                        .finally(() => {
-                            isLoading = false;
-                        });
+        async function load(direction, section = activeSectionFilter) {
+            if (direction === 'replace') pending?.abort();
+            else if (pending) return;
+            const request = new AbortController();
+            pending = request;
+            try {
+                const params = new URLSearchParams({limit: '40', section_id: section});
+                if (direction === 'before') params.set('before', first);
+                if (direction === 'after') params.set('after', last);
+                const response = await fetch(`/api/board/${getBoardId()}/pins?${params}`, {signal: request.signal});
+                if (!response.ok) throw new Error('Board page unavailable');
+                const page = await response.json();
+                if (request !== pending) return;
+                const pins = direction === 'replace' ? page.pins :
+                    page.pins.filter(pin => !document.getElementById('pin-' + pin.id));
+                const cards = pins.map(createBoardPinCard);
+                if (direction === 'before') {
+                    // Keep the same visible pin at the same viewport position
+                    // when new rows change the masonry column assignments.
+                    const anchor = grid.getBoundingClientRect().top <= 64 &&
+                        Array.from(grid.querySelectorAll('.pin-card')).find(el => el.getBoundingClientRect().bottom > 64);
+                    const top = anchor && anchor.getBoundingClientRect().top;
+                    grid.prepend(...cards);
+                    first = page.first_cursor || first;
+                    previous.hidden = !page.has_more;
+                    window.scrapbookMasonry?.layout();
+                    if (anchor) window.scrollBy(0, anchor.getBoundingClientRect().top - top);
+                } else if (direction === 'after') {
+                    grid.append(...cards);
+                    last = page.last_cursor || last;
+                    next.hidden = !page.has_more;
+                    window.scrapbookMasonry?.append(cards);
+                } else {
+                    grid.replaceChildren(...cards);
+                    first = page.first_cursor;
+                    last = page.last_cursor;
+                    previous.hidden = true;
+                    next.hidden = !page.has_more;
+                    activeSectionFilter = window.activeSectionFilter = section;
+                    document.querySelectorAll('.section-circle').forEach(circle => {
+                        const selected = circle.dataset.sectionId === section;
+                        circle.classList.toggle('active', selected);
+                        if (selected) circle.scrollIntoView({behavior: 'smooth', block: 'nearest', inline: 'center'});
+                    });
+                    updateSectionActionsUI(section);
+                    applyCurrentSectionFilter();
                 }
-            }, 200); // Throttle scroll events to every 200ms
+            } catch (error) {
+                if (!request.signal.aborted) window.showNotificationDialog('Could not load pins. Please try again.');
+            } finally {
+                if (pending === request) pending = null;
+            }
         }
 
-        window.addEventListener('scroll', handleScroll);
+        previous.onclick = () => load('before');
+        next.onclick = () => load('after');
+        let lastY = window.scrollY;
+        let scheduled = false;
+        window.addEventListener('scroll', () => {
+            if (scheduled) return;
+            scheduled = true;
+            requestAnimationFrame(() => {
+                scheduled = false;
+                const y = window.scrollY;
+                const bounds = grid.getBoundingClientRect();
+                if (y < lastY && !previous.hidden && bounds.top > -500) load('before');
+                if (y > lastY && !next.hidden && bounds.bottom < window.innerHeight + 500) load('after');
+                lastY = y;
+            });
+        }, {passive: true});
+        document.querySelectorAll('.section-circle').forEach(circle => {
+            circle.addEventListener('click', () => {
+                if (circle.dataset.sectionId === activeSectionFilter) {
+                    pending?.abort();
+                    pending = null;
+                } else {
+                    load('replace', circle.dataset.sectionId);
+                }
+            });
+        });
     }
 
     // Create a pin card element from pin data for board page
@@ -1590,7 +1619,7 @@
             return replacement.querySelector('a[href]') || replacement;
         } catch (error) {
             devError('Error refreshing pin card:', error);
-            window.showToast('Pin was saved, but its board card could not be refreshed');
+            await window.showNotificationDialog('Pin was saved, but its board card could not be refreshed');
             return existingCard;
         }
     }
@@ -1647,6 +1676,12 @@
             });
     };
 
+    function fetchBoardStatus() {
+        return fetch(`/api/board-status/${getBoardId()}?summary=1`, {
+            signal: processingState.abortController?.signal
+        }).then(response => response.json());
+    }
+
     function startAutomaticProcessing() {
         devLog('🚀 Starting automatic image processing...');
         devLog('📊 System will process in 3 phases: 1) Cache Images → 2) Extract Colors → 3) Check URL Health');
@@ -1664,10 +1699,7 @@
         // Use DB counts (authoritative) rather than DOM-only detection.
         // Server-rendered pin cards previously lacked data-image-url, so Phase 1
         // never ran even when thousands of board images needed caching.
-        fetch(`/api/board-status/${getBoardId()}`, {
-            signal: processingState.abortController?.signal
-        })
-            .then(response => response.json())
+        fetchBoardStatus()
             .then(data => {
                 if (!data.success) {
                     devWarn('⚠️ Board status unavailable, skipping auto-processing');
@@ -1693,10 +1725,10 @@
                     devLog('✅ Phase 1: All images already cached, skipping to phase 2...');
                     processingState.phase = 'extracting';
                     updateProcessingStatus();
-                    startColorExtraction();
+                    startColorExtraction(data);
                 } else {
                     devLog('✅ Phase 1 & 2 complete, skipping to phase 3...');
-                    checkAndStartUrlHealthChecking();
+                    checkAndStartUrlHealthChecking(data);
                 }
             })
             .catch(error => {
@@ -1740,10 +1772,7 @@
     }
 
     function finishCachingPhase() {
-        fetch(`/api/board-status/${getBoardId()}`, {
-            signal: processingState.abortController?.signal
-        })
-            .then(response => response.json())
+        fetchBoardStatus()
             .then(data => {
                 if (data.success && data.uncached_count > 0) {
                     devLog(`📁 ${data.uncached_count} images still uncached — starting next batch`);
@@ -1912,7 +1941,7 @@
         });
     }
 
-    function startColorExtraction() {
+    function startColorExtraction(status) {
         devLog('🎨 Starting color extraction phase...');
 
         // Get all pins that need color extraction AND have cached images
@@ -1935,7 +1964,7 @@
                 devLog('✅ No pins need color extraction, phase 2 complete');
             }
             devLog('🔗 Phase 3: Starting URL health checking...');
-            checkAndStartUrlHealthChecking();
+            checkAndStartUrlHealthChecking(status);
             return;
         }
 
@@ -2124,57 +2153,24 @@
             });
     }
 
-    function checkAndStartUrlHealthChecking() {
-        // Get current board status to see if URL health checking is needed
-        devLog('🔍 Checking if URL health checking is needed...');
-
-        fetch(`/api/board-status/${getBoardId()}`, {
-            signal: processingState.abortController?.signal
-        })
-            .then(response => response.json())
-            .then(data => {
-                devLog('📊 Board status for URL health:', data);
-
-                if (data.success) {
-                    processingState.pinsWithLinks = data.pins_with_links;
-                    processingState.healthCheckedPins = data.health_checked_count;
-
-                    devLog(`📋 URL Health Summary:`);
-                    devLog(`  - Pins with links: ${data.pins_with_links}`);
-                    devLog(`  - Health checked: ${data.health_checked_count}`);
-                    devLog(`  - Live links: ${data.live_links}`);
-                    devLog(`  - Broken links: ${data.broken_links}`);
-                    devLog(`  - Archived links: ${data.archived_links}`);
-
-                    const needsChecking = data.pins_with_links - data.health_checked_count;
-
-                    if (needsChecking > 0) {
-                        devLog(`🔗 ${needsChecking} URLs need health checking, starting URL health phase...`);
-                        // Start URL health checking phase
-                        processingState.phase = 'health-checking';
-                        updateProcessingStatus();
-                        startUrlHealthChecking();
-                    } else {
-                        devLog('✅ All URLs already health checked!');
-                        devLog('🎉 All processing phases complete! System is ready.');
-                        // Everything is complete
-                        processingState.phase = 'complete';
-                        updateProcessingStatus();
-                    }
-                } else {
-                    devWarn('⚠️ Board status API failed:', data);
-                    devWarn('⚠️ Marking processing as complete due to API failure');
-                    // If API fails, just mark as complete
-                    processingState.phase = 'complete';
+    async function checkAndStartUrlHealthChecking(status) {
+        try {
+            const data = status || await fetchBoardStatus();
+            if (data.success) {
+                processingState.pinsWithLinks = data.pins_with_links;
+                processingState.healthCheckedPins = data.health_checked_count;
+                if (data.pins_with_links > data.health_checked_count) {
+                    processingState.phase = 'health-checking';
                     updateProcessingStatus();
+                    startUrlHealthChecking();
+                    return;
                 }
-            })
-            .catch(error => {
-                devWarn('❌ Error checking URL health status:', error);
-                devWarn('❌ Marking processing as complete due to network error');
-                processingState.phase = 'complete';
-                updateProcessingStatus();
-            });
+            }
+        } catch (error) {
+            devWarn('Error checking URL health status:', error);
+        }
+        processingState.phase = 'complete';
+        updateProcessingStatus();
     }
 
     function startUrlHealthChecking() {
@@ -2297,104 +2293,6 @@
     let activeSectionFilter = 'all';
 
     // Section circle handling
-    function initializeSectionFiltering() {
-        const sectionCircles = document.querySelectorAll('.section-circle');
-
-        // Debug: Log all available section IDs
-        const availableSections = Array.from(sectionCircles).map(c => ({
-            id: c.dataset.sectionId,
-            name: c.querySelector('.section-circle-name')?.textContent
-        }));
-        console.log('Available sections:', availableSections);
-
-        // Debug: Log all pin section IDs currently in DOM - show actual values
-        const allPins = document.querySelectorAll('.pin-card');
-        const sectionIdCounts = {};
-        allPins.forEach(pin => {
-            const sid = pin.dataset.sectionId || 'undefined';
-            sectionIdCounts[sid] = (sectionIdCounts[sid] || 0) + 1;
-        });
-
-        // Log in a more readable format
-        console.log('📊 Pin section ID distribution:');
-        Object.entries(sectionIdCounts).forEach(([sectionId, count]) => {
-            const sectionName = availableSections.find(s => s.id === sectionId)?.name || (sectionId === 'all' ? 'Unassigned/All' : 'Unknown');
-            console.log(`   - Section "${sectionId}" (${sectionName}): ${count} pins`);
-        });
-
-        sectionCircles.forEach(circle => {
-            circle.addEventListener('click', async function () {
-                // Remove active from all
-                sectionCircles.forEach(btn => btn.classList.remove('active'));
-                // Add active to clicked
-                this.classList.add('active');
-
-                const selectedSection = this.dataset.sectionId;
-                activeSectionFilter = selectedSection;
-                window.activeSectionFilter = selectedSection; // Expose to window for base.html
-                currentOffset = 0; // Reset pagination when switching sections
-
-                // Check if we have pins for this section already loaded
-                const existingPins = document.querySelectorAll(`.pin-card[data-section-id="${selectedSection}"]`);
-
-                if (selectedSection !== 'all') {
-                    // Check if we've already loaded this section via the tracking set
-                    if (!loadedSections.has(selectedSection)) {
-                        console.log(`📥 Fetching pins for section ${selectedSection}...`);
-                        await fetchSectionPins(selectedSection);
-                    }
-                }
-
-                applyCurrentSectionFilter();
-
-                // Scroll selected circle into view
-                this.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-
-                // Update section actions UI
-                updateSectionActionsUI(selectedSection);
-            });
-        });
-    }
-
-    // Track loaded sections to avoid duplicate fetches
-    const loadedSections = new Set(['all']);
-
-    // Fetch pins for a specific section
-    async function fetchSectionPins(sectionId) {
-        if (loadedSections.has(sectionId)) {
-            console.log(`Section ${sectionId} already loaded`);
-            return;
-        }
-
-        const boardId = getBoardId();
-        if (!boardId) return;
-
-        try {
-            const response = await fetch(`/api/board/${boardId}/pins?section_id=${sectionId}&limit=200&offset=0`);
-            const data = await response.json();
-
-            if (data.success && data.pins && data.pins.length > 0) {
-                console.log(`📥 Loaded ${data.pins.length} pins for section ${sectionId}`);
-
-                const pinsGrid = document.getElementById('pinsGrid');
-
-                data.pins.forEach(pin => {
-                    if (document.getElementById(`pin-${pin.id}`)) {
-                        return; // Skip - already loaded
-                    }
-                    pinsGrid.appendChild(createBoardPinCard(pin));
-                });
-
-                loadedSections.add(sectionId);
-            } else {
-                console.log(`No pins found for section ${sectionId}`);
-                loadedSections.add(sectionId); // Mark as loaded even if empty
-            }
-        } catch (error) {
-            console.error(`Error fetching section ${sectionId} pins:`, error);
-        }
-    }
-
     // Apply the current section filter to all pins
     function applyCurrentSectionFilter() {
         const items = document.querySelectorAll('.pin-card');
@@ -2422,9 +2320,6 @@
 
         // Show helpful message if no pins match the section
         if (shownCount === 0 && activeSectionFilter !== 'all') {
-            // Check if we've already loaded this section
-            const alreadyLoaded = loadedSections.has(activeSectionFilter);
-
             // Show a message in the grid
             const pinsGrid = document.getElementById('pinsGrid');
             let emptyMsg = document.getElementById('sectionEmptyMessage');
@@ -2435,20 +2330,11 @@
                 pinsGrid.insertBefore(emptyMsg, pinsGrid.firstChild);
             }
 
-            if (alreadyLoaded) {
-                console.warn(`⚠️ No pins are assigned to section "${activeSectionFilter}". Pins need to be moved to this section.`);
-                emptyMsg.innerHTML = `
+            emptyMsg.innerHTML = `
                 <div class="text-4xl mb-4">📂</div>
                 <p class="text-lg font-medium">No pins in this section</p>
                 <p class="text-sm mt-2">Move pins to this section from the pin detail page</p>
             `;
-            } else {
-                // Still loading
-                emptyMsg.innerHTML = `
-                <div class="text-4xl mb-4 animate-pulse">⏳</div>
-                <p class="text-lg font-medium">Loading pins...</p>
-            `;
-            }
             emptyMsg.style.display = 'block';
         } else {
             // Hide the empty message
@@ -2517,7 +2403,7 @@
         const newName = document.getElementById('editSectionName').value.trim();
 
         if (!newName) {
-            showToast('Please enter a section name');
+            showNotificationDialog('Please enter a section name');
             return;
         }
 
@@ -2531,12 +2417,12 @@
                 if (data.success) {
                     location.reload();
                 } else {
-                    showToast('Failed to rename section: ' + (data.error || 'Unknown error'));
+                    showNotificationDialog('Failed to rename section: ' + (data.error || 'Unknown error'));
                 }
             })
             .catch(err => {
                 console.error(err);
-                showToast('Error renaming section');
+                showNotificationDialog('Error renaming section');
             });
     }
 
@@ -2564,12 +2450,12 @@
                 if (data.success) {
                     location.reload();
                 } else {
-                    showToast('Failed to delete section: ' + (data.error || 'Unknown error'));
+                    showNotificationDialog('Failed to delete section: ' + (data.error || 'Unknown error'));
                 }
             })
             .catch(err => {
                 console.error(err);
-                showToast('Error deleting section');
+                showNotificationDialog('Error deleting section');
             });
     }
 

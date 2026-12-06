@@ -151,7 +151,8 @@
       return grid;
     }
 
-    function focusFallbackAfterNavigation() {
+    async function reportRefreshFailure() {
+      if (options.showNotificationDialog) await options.showNotificationDialog('Could not refresh pin');
       window.setTimeout(function () {
         focusAfterClose(null, null);
       }, 0);
@@ -173,10 +174,7 @@
       Promise.resolve(options.refreshPinCard(pinId, change)).then(function (replacement) {
         focusAfterClose(replacement, opener, recoveryTarget);
         restoreScrollPosition(scrollX, scrollY);
-      }).catch(function () {
-        if (typeof options.showToast === 'function') options.showToast('Could not refresh pin');
-        focusFallbackAfterNavigation();
-      });
+      }).catch(reportRefreshFailure);
     }
 
     function consumePendingRefresh() {
@@ -193,10 +191,7 @@
           Promise.resolve(options.refreshPinCard(pending.pinId, pending.change)).then(function (replacement) {
             focusAfterClose(replacement, null, recoveryTarget);
             restoreScrollPosition(scrollX, scrollY);
-          }).catch(function () {
-            if (typeof options.showToast === 'function') options.showToast('Could not refresh pin');
-            focusFallbackAfterNavigation();
-          });
+          }).catch(reportRefreshFailure);
         }
       } catch (error) {
         // Discard malformed state written by an older page.

@@ -57,11 +57,13 @@
             <a href="{{ url_for('board', board_id=board.id) }}">
                 <div class="board-image-container">
                     <div class="board-skeleton-loader"></div>
-                    <img src="{{ board.random_pin_image_url }}" 
+                    {% set preview = board.random_pin_image_url|uploaded_cover_preview %}
+                    <img src="{{ preview or board.random_pin_image_url }}"
+                         {% if preview %}data-original-url="{{ board.random_pin_image_url }}"{% endif %}
                          alt="{{ board.name }} Pin" 
                          loading="lazy"
                          class="board-image"
-                         onerror="this.src='/static/images/default_board.png'"
+                         onerror="handlePinImageError(this, '/static/images/default_board.png')"
                          onload="this.classList.add('loaded'); this.previousElementSibling.style.display='none';">
                 </div>
                 <h3 class="board-name">{{ board.name }}</h3>

@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Login - Scrappl</title>
     <link href="{{ url_for('static', filename='css/output.css') }}" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/notification-dialog.css', v=VERSION) }}">
+    <script src="{{ url_for('static', filename='js/notification-dialog.js', v=VERSION) }}"></script>
     <style>
         body {
             background-color: #1a1a2e;
@@ -165,25 +167,6 @@
         .btn-secondary:hover {
             background: #f0f4ff;
         }
-        .message {
-            padding: 12px;
-            border-radius: 8px;
-            margin-bottom: 20px;
-            font-size: 14px;
-            display: none;
-        }
-        .message.success {
-            background: #d4edda;
-            color: #155724;
-            border: 1px solid #c3e6cb;
-            display: block;
-        }
-        .message.error {
-            background: #f8d7da;
-            color: #721c24;
-            border: 1px solid #f5c6cb;
-            display: block;
-        }
         .info-box {
             background: #f8f9fa;
             padding: 16px;
@@ -264,10 +247,10 @@
         <div class="logo"><img src="{{ url_for('static', filename='images/logo.png') }}" alt="Scrappl" style="max-width: 220px; width: 100%; height: auto;"></div>
         <p class="subtitle" id="subtitle">Sign in with your email</p>
         
-        <div id="message" class="message"></div>
+
         
         <!-- Email Form -->
-        <form id="emailForm">
+        <form id="emailForm" novalidate>
             <div class="input-group">
                 <label for="email">Email Address</label>
                 <input 
@@ -286,7 +269,7 @@
         </form>
         
         <!-- OTP Form -->
-        <form id="otpForm" class="hidden">
+        <form id="otpForm" class="hidden" novalidate>
             <div class="email-display" id="emailDisplay"></div>
             
             <div class="input-group">
@@ -329,21 +312,17 @@
         const sendOtpBtn = document.getElementById('sendOtpBtn');
         const verifyOtpBtn = document.getElementById('verifyOtpBtn');
         const backBtn = document.getElementById('backBtn');
-        const messageDiv = document.getElementById('message');
         const emailDisplay = document.getElementById('emailDisplay');
         const subtitle = document.getElementById('subtitle');
         
         let currentEmail = '';
 
-        function showMessage(text, type) {
-            messageDiv.textContent = text;
-            messageDiv.className = `message ${type}`;
-        }
-
         function showEmailForm() {
             emailForm.classList.remove('hidden');
             otpForm.classList.add('hidden');
             subtitle.textContent = 'Sign in with your email';
+            sendOtpBtn.disabled = false;
+            sendOtpBtn.textContent = 'Send Code';
             emailInput.focus();
         }
 
@@ -361,8 +340,9 @@
             
             const email = emailInput.value.trim();
             
-            if (!email) {
-                showMessage('Please enter your email address', 'error');
+            if (!emailInput.validity.valid) {
+                emailInput.focus();
+                showNotificationDialog(email ? 'Please enter a valid email address.' : 'Please enter your email address.');
                 return;
             }
             
@@ -385,16 +365,16 @@
                 const data = await response.json();
                 
                 if (data.success) {
-                    showMessage('✅ Code sent! Check your email.', 'success');
                     showOtpForm(email);
+                    showNotificationDialog('Check your email for your sign-in code.', 'success');
                 } else {
-                    showMessage(data.error || 'Failed to send code', 'error');
+                    showNotificationDialog(data.error || 'Failed to send code', 'error');
                     sendOtpBtn.disabled = false;
                     sendOtpBtn.textContent = 'Send Code';
                 }
             } catch (error) {
                 console.error('Error:', error);
-                showMessage('An error occurred. Please try again.', 'error');
+                showNotificationDialog('An error occurred. Please try again.', 'error');
                 sendOtpBtn.disabled = false;
                 sendOtpBtn.textContent = 'Send Code';
             }
@@ -406,7 +386,7 @@
             const otp = otpInput.value.trim();
             
             if (!otp || otp.length !== 6 || !/^\d+$/.test(otp)) {
-                showMessage('Please enter a valid 6-digit code', 'error');
+                showNotificationDialog('Please enter a valid 6-digit code', 'error');
                 return;
             }
             
@@ -430,7 +410,7 @@
                 const data = await response.json();
                 
                 if (data.success) {
-                    showMessage('✅ Login successful! Redirecting...', 'success');
+                    await showNotificationDialog('You are signed in.', 'success');
                     // Redirect to gallery
                     if (data.redirect) {
                         window.location.href = data.redirect;
@@ -438,15 +418,15 @@
                         window.location.href = '/';
                     }
                 } else {
-                    showMessage(data.error || 'Invalid code. Please try again.', 'error');
                     otpInput.value = '';
                     verifyOtpBtn.disabled = false;
                     verifyOtpBtn.textContent = 'Verify Code';
                     otpInput.focus();
+                    showNotificationDialog(data.error || 'Invalid code. Please try again.');
                 }
             } catch (error) {
                 console.error('Error:', error);
-                showMessage('An error occurred. Please try again.', 'error');
+                showNotificationDialog('An error occurred. Please try again.', 'error');
                 verifyOtpBtn.disabled = false;
                 verifyOtpBtn.textContent = 'Verify Code';
             }

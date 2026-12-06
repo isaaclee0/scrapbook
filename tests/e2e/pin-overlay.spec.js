@@ -361,14 +361,14 @@ test('dirty real browser Back refreshes once and focuses the returned replacemen
   await expect.poll(() => page.evaluate(() => document.activeElement.id)).toBe('pin-42-link');
 });
 
-test('rejected persisted refresh toasts and focuses board fallback without reload', async ({ page }) => {
+test('rejected persisted refresh reports the error and focuses board fallback without reload', async ({ page }) => {
   await page.goto(`${boardUrl}?refreshFails=1`);
   await page.locator('#pin-42-link').click();
   await page.frameLocator('#pinOverlayFrame').locator('#updated').click();
   await waitForDirtyChange(page, 'updated');
   await page.goBack({ waitUntil: 'commit' });
   await expect(page.locator('#pinOverlay')).toBeHidden();
-  await expect.poll(() => page.evaluate(() => window.toastCalls)).toEqual(['Could not refresh pin']);
+  await expect.poll(() => page.evaluate(() => window.noticeCalls)).toEqual(['Could not refresh pin']);
   await expect.poll(() => page.evaluate(() => document.activeElement.id)).toBe('boardPageContent');
 });
 

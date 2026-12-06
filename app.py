@@ -95,37 +95,6 @@ else:
 # Wire pub/sub into the event bus (falls back to in-memory if redis_client is None)
 event_bus.init(redis_client)
 
-# Cache decorator
-def cache_view(timeout=300):
-    def decorator(f):
-        @wraps(f)
-        def wrapper(*args, **kwargs):
-            # Skip caching in development mode
-            if os.getenv('FLASK_ENV') == 'development':
-                return f(*args, **kwargs)
-            if not redis_client:
-                return f(*args, **kwargs)
-            # Include user_id in key so each user has their own cached view
-            user = get_current_user()
-            user_id = str(user['id']) if user else 'anon'
-            qs = request.query_string.decode('utf-8')
-            cache_key = f"view:{user_id}:{request.path}{'?' + qs if qs else ''}"
-            cached_data = redis_client.get(cache_key)
-            if cached_data:
-                return cached_data
-            response = f(*args, **kwargs)
-            # Don't cache error tuples — pass them through unchanged
-            if isinstance(response, tuple):
-                return response
-            # Store and return HTML responses
-            if hasattr(response, 'data'):
-                redis_client.setex(cache_key, timeout, response.data.decode('utf-8'))
-            elif isinstance(response, str):
-                redis_client.setex(cache_key, timeout, response)
-            return response
-        return wrapper
-    return decorator
-
 # Cache configuration
 app.config['CACHE_DEFAULT_TIMEOUT'] = 300  # 5 minutes
 
@@ -582,7 +551,13 @@ def _is_auth_exempt_path(path):
     if path.startswith('/auth/login'):
         return True
     # Allow only the static assets required by the login page pre-auth.
-    if path in ('/static/css/output.css', '/static/images/logo.png', '/static/js/extension_handoff.js'):
+    if path in (
+        '/static/css/output.css',
+        '/static/css/notification-dialog.css',
+        '/static/images/logo.png',
+        '/static/js/extension_handoff.js',
+        '/static/js/notification-dialog.js',
+    ):
         return True
     if path.startswith('/static/images/login-bg/'):
         return True
@@ -602,7 +577,7 @@ def refresh_token_if_needed():
         return
     
     payload = _get_session_payload()
-    g.refreshed_token = refresh_verified_session(payload) if payload else None
+    g.refreshed_token = refresh_verified_session(payload, request.cookies['session_token']) if payload else None
 
     # Enforce auth globally for all protected routes/requests.
     user = get_current_user()
@@ -633,7 +608,7 @@ def inject_version():
 def inject_csrf_token():
     """Expose a per-session CSRF token to all templates as `csrf_token`."""
     token = request.cookies.get('session_token', '') if request else ''
-    return {'csrf_token': issue_csrf_token(token) if token else ''}
+    return {'csrf_token': issue_csrf_token(token, getattr(g, '_session_payload', None))}
 
 
 def _should_return_json_for_auth_failure():
@@ -1023,11 +998,40 @@ def health_check():
     """
     return jsonify({"status": "ok"}), 200
 
+def _board_list_cache_key(user_id):
+    return f"boards:v1:{user_id}"
+
+
+@app.template_filter()
+def uploaded_cover_preview(url):
+    # save_upload creates this pair together. A board can retain its cover
+    # even after the source attachment is removed from its pin.
+    if isinstance(url, str) and re.fullmatch(r'/cached/gallery/[0-9a-f]{32}\.png', url):
+        return url[:-4] + '-preview.webp'
+
+
+def _invalidate_board_list(user_id):
+    if redis_client:
+        try:
+            redis_client.delete(_board_list_cache_key(user_id))
+        except redis.RedisError:
+            app.logger.warning('Could not invalidate cached boards', exc_info=True)
+
+
 @app.route('/')
 @login_required
-@cache_view(timeout=300)  # Cache for 5 minutes
 def gallery():
     user = get_current_user()
+    cache = redis_client if os.getenv('FLASK_ENV') != 'development' else None
+    if cache:
+        try:
+            cached_boards = cache.get(_board_list_cache_key(user['id']))
+        except redis.RedisError:
+            app.logger.warning('Could not read cached boards', exc_info=True)
+        else:
+            if cached_boards is not None:
+                return render_template('boards.html', boards=json.loads(cached_boards))
+
     db = None
     cursor = None
     try:
@@ -1090,10 +1094,6 @@ def gallery():
                 # No pins, use default image
                 board['random_pin_image_url'] = '/static/images/default_board.png'
                 
-        # Invalidate gallery cache if Redis is available
-        if redis_client:
-            redis_client.delete(f"view:{user['id']}:/")
-
     except mysql.connector.Error as e:
         print(f"Database error in gallery: {str(e)}")
         traceback.print_exc()
@@ -1115,7 +1115,103 @@ def gallery():
             except Exception as db_close_error:
                 print(f"gallery: error closing db connection: {db_close_error}")
 
+    if cache:
+        try:
+            cache.setex(_board_list_cache_key(user['id']), app.config['CACHE_DEFAULT_TIMEOUT'],
+                        json.dumps(boards, default=str))
+        except redis.RedisError:
+            app.logger.warning('Could not cache boards', exc_info=True)
     return render_template('boards.html', boards=boards)
+
+
+BOARD_PAGE_SIZE = 40
+
+
+def _board_cursor(pin):
+    return f"{pin['id']}:{pin['created_at'] or ''}"
+
+
+def _parse_board_cursor(value):
+    pin_id, separator, stamp = value.partition(':')
+    if not separator or not pin_id.isascii() or not pin_id.isdigit() or not 0 < int(pin_id) <= 2147483647:
+        raise ValueError('Invalid board page cursor')
+    return (int(pin_id), datetime.fromisoformat(stamp) if stamp else None)
+
+
+def _board_boundary(pin_id, stamp, before):
+    # Board order is newest first, then increasing ID. NULL dates sort last.
+    id_op = '<' if before else '>'
+    if stamp is None:
+        boundary = f'(p.created_at IS NULL AND p.id {id_op} %s)'
+        if before:
+            boundary = f'(p.created_at IS NOT NULL OR {boundary})'
+        return boundary, [pin_id]
+    date_op = '>' if before else '<'
+    nulls = '' if before else ' OR p.created_at IS NULL'
+    return (f'(p.created_at {date_op} %s OR (p.created_at = %s AND p.id {id_op} %s){nulls})',
+            [stamp, stamp, pin_id])
+
+
+def _highlight_offset(cursor, board_id, user_id, highlight_id, total):
+    if total <= BOARD_PAGE_SIZE or not highlight_id or not 0 < highlight_id <= 2147483647:
+        return 0
+    cursor.execute('SELECT created_at FROM pins WHERE id=%s AND board_id=%s AND user_id=%s',
+                   (highlight_id, board_id, user_id))
+    target = cursor.fetchone()
+    if not target:
+        return 0
+    boundary, params = _board_boundary(highlight_id, target['created_at'], before=True)
+    cursor.execute(f'SELECT COUNT(*) AS preceding FROM pins p WHERE p.board_id=%s AND p.user_id=%s AND {boundary}',
+                   (board_id, user_id, *params))
+    rank = cursor.fetchone()['preceding']
+    return max(0, min(rank - BOARD_PAGE_SIZE // 2, total - BOARD_PAGE_SIZE))
+
+
+def _board_pin_page(cursor, board_id, user_id, limit, *, offset=0, section=None, anchor=None, before=False):
+    where = 'p.board_id = %s AND p.user_id = %s'
+    params = [board_id, user_id]
+    if section == 'undefined':
+        where += ' AND p.section_id IS NULL'
+    elif section is not None:
+        where += ' AND p.section_id = %s'
+        params.append(section)
+    if anchor is not None:
+        boundary, values = _board_boundary(*anchor, before=before)
+        where += ' AND ' + boundary
+        params.extend(values)
+    order = 'p.created_at ASC, p.id DESC' if before else 'p.created_at DESC, p.id ASC'
+    # Position zero is the cover, maintained by every gallery mutation. Joining
+    # its unique (pin_id, position) key reads its preview and dimensions together.
+    def query(cache_fields, cache_join):
+        return f"""
+            SELECT p.*, s.name AS section_name, b.name AS board_name,
+                   (SELECT COUNT(*) FROM pin_images gi WHERE gi.pin_id = p.id) AS image_count,
+                   cover.preview_url AS cover_preview_url, {cache_fields}
+            FROM pins p
+            LEFT JOIN sections s ON s.id = p.section_id
+            JOIN boards b ON b.id = p.board_id
+            LEFT JOIN pin_images cover ON cover.pin_id = p.id AND cover.position = 0
+            {cache_join}
+            WHERE {where}
+            ORDER BY {order} LIMIT %s OFFSET %s
+        """
+    params.extend([limit, offset])
+    try:
+        cursor.execute(query("""
+            CASE WHEN ci.cache_status = 'cached' AND ci.cached_filename NOT LIKE '%%.placeholder'
+                 THEN ci.cached_filename END AS cached_filename, ci.cache_status,
+            COALESCE(NULLIF(cover.width, 0), ci.width) AS cached_width,
+            COALESCE(NULLIF(cover.height, 0), ci.height) AS cached_height
+        """, 'LEFT JOIN cached_images ci ON ci.id = p.cached_image_id'), tuple(params))
+    except mysql.connector.ProgrammingError as error:
+        if error.errno not in (1054, 1146):  # Older installs can lack cache columns or the table.
+            raise
+        cursor.execute(query("""
+            NULL AS cached_filename, NULL AS cache_status,
+            cover.width AS cached_width, cover.height AS cached_height
+        """, ''), tuple(params))
+    return cursor.fetchall()
+
 
 @app.route('/board/<int:board_id>')
 @login_required
@@ -1147,9 +1243,6 @@ def board(board_id):
         """, (user['id'], board_id))
         sections = cursor.fetchall()
         
-        # Check if this is a featured view (from search) - load all pins if so
-        is_featured = request.args.get('featured') or request.args.get('highlight')
-        
         # Get total pin count for pagination
         cursor.execute("""
             SELECT COUNT(*) as total
@@ -1158,74 +1251,12 @@ def board(board_id):
         """, (board_id, user['id']))
         total_pins = cursor.fetchone()['total']
         
-        # Determine initial limit: 1.5 screens (~30-45 pins) unless featured
-        if is_featured:
-            initial_limit = total_pins  # Load all if featured
-        else:
-            initial_limit = 40  # ~1.5 screens worth of pins
-        
-        # Get initial pins for this board (simplified - no dimension queries)
-        try:
-            # Check if cached_images table exists
-            cursor.execute("SHOW TABLES LIKE 'cached_images'")
-            result = cursor.fetchone()
-            cached_images_exists = result is not None
-            # Consume any remaining results
-            cursor.fetchall()
-            
-            if cached_images_exists:
-                # Include cached images data with dimensions for layout stability.
-                # IMPORTANT: join WITHOUT filtering on cache_status so we still get
-                # dimensions from "pending" dims-only placeholder rows that were
-                # written by /save-pin-dimensions before the file finished caching.
-                # Then null out cached_filename for non-cached/placeholder rows so
-                # the template doesn't try to <img src> a missing file.
-                cursor.execute("""
-                    SELECT p.*, (SELECT COUNT(*) FROM pin_images gi WHERE gi.pin_id = p.id) AS image_count,
-                   (SELECT gi.preview_url FROM pin_images gi WHERE gi.pin_id = p.id ORDER BY gi.position, gi.id LIMIT 1) AS cover_preview_url, s.name as section_name,
-                           CASE
-                               WHEN ci.cache_status = 'cached'
-                                AND ci.cached_filename IS NOT NULL
-                                AND ci.cached_filename NOT LIKE '%%.placeholder'
-                               THEN ci.cached_filename
-                               ELSE NULL
-                           END AS cached_filename,
-                           ci.cache_status,
-                           COALESCE(NULLIF((SELECT gi.width FROM pin_images gi WHERE gi.pin_id = p.id ORDER BY gi.position, gi.id LIMIT 1), 0), ci.width) AS cached_width, COALESCE(NULLIF((SELECT gi.height FROM pin_images gi WHERE gi.pin_id = p.id ORDER BY gi.position, gi.id LIMIT 1), 0), ci.height) AS cached_height
-                    FROM pins p
-                    LEFT JOIN sections s ON p.section_id = s.id
-                    LEFT JOIN cached_images ci ON p.cached_image_id = ci.id
-                    WHERE p.board_id = %s AND p.user_id = %s
-                    ORDER BY p.created_at DESC, p.id ASC
-                    LIMIT %s
-                """, (board_id, user['id'], initial_limit))
-            else:
-                # Fallback query without cached images
-                cursor.execute("""
-                    SELECT p.*, (SELECT COUNT(*) FROM pin_images gi WHERE gi.pin_id = p.id) AS image_count,
-                   (SELECT gi.preview_url FROM pin_images gi WHERE gi.pin_id = p.id ORDER BY gi.position, gi.id LIMIT 1) AS cover_preview_url, s.name as section_name,
-                           NULL as cached_filename, NULL as cache_status
-                    FROM pins p 
-                    LEFT JOIN sections s ON p.section_id = s.id 
-                    WHERE p.board_id = %s AND p.user_id = %s
-                    ORDER BY p.created_at DESC, p.id ASC
-                    LIMIT %s
-                """, (board_id, user['id'], initial_limit))
-        except Exception as e:
-            # Fallback to basic query if there are any issues
-            print(f"Warning: Could not check cached_images table, using fallback query: {e}")
-            cursor.execute("""
-                SELECT p.*, (SELECT COUNT(*) FROM pin_images gi WHERE gi.pin_id = p.id) AS image_count,
-                   (SELECT gi.preview_url FROM pin_images gi WHERE gi.pin_id = p.id ORDER BY gi.position, gi.id LIMIT 1) AS cover_preview_url, s.name as section_name,
-                       NULL as cached_filename, NULL as cache_status
-                FROM pins p 
-                LEFT JOIN sections s ON p.section_id = s.id 
-                WHERE p.board_id = %s AND p.user_id = %s
-                ORDER BY p.created_at DESC, p.id ASC
-                LIMIT %s
-            """, (board_id, user['id'], initial_limit))
-        pins = cursor.fetchall()
-        
+        highlight = request.args.get('highlight', type=int)
+        initial_offset = _highlight_offset(cursor, board_id, user['id'], highlight, total_pins)
+        full_board = request.args.get('featured') and 'highlight' not in request.args
+        initial_limit = total_pins if full_board else BOARD_PAGE_SIZE
+        pins = _board_pin_page(cursor, board_id, user['id'], initial_limit, offset=initial_offset)
+
         # Get all boards for the move board functionality (user-scoped)
         cursor.execute("SELECT * FROM boards WHERE user_id = %s ORDER BY name", (user['id'],))
         all_boards = cursor.fetchall()
@@ -1235,8 +1266,12 @@ def board(board_id):
         is_development = flask_env in ['development', 'debug']
         
         # Create response with appropriate caching headers
-        from flask import make_response, Response
-        response = make_response(render_template('board.html', board=board, sections=sections, pins=pins, all_boards=all_boards, is_development=is_development, total_pin_count=total_pins, is_featured=is_featured))
+        response = make_response(render_template(
+            'board.html', board=board, sections=sections, pins=pins, all_boards=all_boards,
+            is_development=is_development, total_pin_count=total_pins, initial_offset=initial_offset,
+            first_cursor=_board_cursor(pins[0]) if pins else '',
+            last_cursor=_board_cursor(pins[-1]) if pins else '',
+        ))
         
         if is_development:
             # Cache-busting headers in development
@@ -1244,20 +1279,12 @@ def board(board_id):
             response.headers['Pragma'] = 'no-cache'
             response.headers['Expires'] = '0'
         else:
-            # Enable browser caching in production for faster subsequent loads
-            # Use ETag based on board_id + user_id + board updated_at timestamp + total pins
-            board_updated = board.get('updated_at') or board.get('created_at') or ''
-            etag_data = f"{board_id}_{user['id']}_{board_updated}_{total_pins}"
-            etag = hashlib.md5(etag_data.encode()).hexdigest()
-            
-            # Check if client has a matching ETag (304 Not Modified)
-            if request.headers.get('If-None-Match') == etag:
-                return Response(status=304)
-            
-            response.headers['ETag'] = etag
-            response.headers['Cache-Control'] = 'private, max-age=300'  # Cache for 5 minutes
-            response.headers['Vary'] = 'Cookie'  # Vary by user session
-        
+            response.cache_control.private = True
+            response.cache_control.no_cache = True
+            response.vary.add('Cookie')
+            response.add_etag()
+            response.make_conditional(request)
+
         return response
     except Exception as e:
         print(f"Error in board route: {str(e)}")
@@ -1651,83 +1678,38 @@ def get_sections(board_id):
 def save_pasted_image(data_url):
     """Save a pasted image (data URL) to the cached_images directory"""
     try:
-        # Parse the data URL to extract format and data
-        if not data_url.startswith('data:image/'):
-            return None
-            
-        # Extract the image format and base64 data
         header, encoded = data_url.split(',', 1)
-        format_info = header.split(';')[0].split('/')[1]  # e.g., 'png', 'jpeg'
-        
-        # Decode the base64 data
-        image_data = base64.b64decode(encoded)
-        
-        # Generate a hash-based filename similar to the existing system
-        hash_obj = hashlib.md5(image_data)
-        filename_hash = hash_obj.hexdigest()[:16]  # Use first 16 chars like existing files
-        
-        # Use the original format for the extension
-        if format_info == 'jpeg':
-            format_info = 'jpg'
-        filename = f"{filename_hash}_pasted.{format_info}"
-        
-        # Save to the cached_images directory
-        cache_dir = 'static/cached_images'
-        os.makedirs(cache_dir, exist_ok=True)
-        filepath = os.path.join(cache_dir, filename)
-        
-        # Write the image data to file
-        with open(filepath, 'wb') as f:
-            f.write(image_data)
-        
-        # Create a cached image record in the database
-        db = None
-        cursor = None
-        try:
-            db = get_db_connection()
-            cursor = db.cursor()
-            
-            # Check if cached_images table exists
-            cursor.execute("SHOW TABLES LIKE 'cached_images'")
-            result = cursor.fetchone()
-            # Consume any remaining results
-            cursor.fetchall()
-            if result:
-                # Insert into cached_images table
-                cursor.execute("""
-                    INSERT INTO cached_images (
-                        original_url, cached_filename, file_size, 
-                        quality_level, cache_status, created_at, last_accessed
-                    ) VALUES (%s, %s, %s, %s, %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                """, (
-                    f"pasted_image_{filename_hash}",  # Use hash as original_url for pasted images
-                    filename,
-                    len(image_data),
-                    'low',
-                    'cached'
-                ))
-                
-                cached_image_id = cursor.lastrowid
-                db.commit()
-            else:
-                cached_image_id = None
-        finally:
-            if cursor:
-                try:
-                    cursor.close()
-                except Exception:
-                    pass
-            if db:
-                try:
-                    db.close()
-                except Exception:
-                    pass
-        
-        # Return the relative path to the cached image
-        return f"/cached/{filename}", cached_image_id
-        
-    except Exception as e:
-        return None, None
+        mime = re.fullmatch(r'data:image/([a-zA-Z0-9.+-]+);base64', header, re.IGNORECASE)
+        if not mime or not encoded:
+            raise ValueError
+        image_data = base64.b64decode(encoded, validate=True)
+    except ValueError as error:
+        raise GalleryError('Invalid pasted image data.') from error
+
+    format_info = mime[1].lower()
+    if format_info == 'jpeg':
+        format_info = 'jpg'
+    filename_hash = hashlib.md5(image_data).hexdigest()[:16]
+    filename = f"{filename_hash}_pasted.{format_info}"
+    cache_dir = os.path.join(app.root_path, 'static', 'cached_images')
+    os.makedirs(cache_dir, exist_ok=True)
+    with open(os.path.join(cache_dir, filename), 'wb') as file:
+        file.write(image_data)
+
+    cached_image_id = None
+    with tx() as (_, cursor):
+        cursor.execute("SHOW TABLES LIKE 'cached_images'")
+        if cursor.fetchone():
+            cursor.execute("""
+                INSERT INTO cached_images (
+                    original_url, cached_filename, file_size, quality_level, cache_status
+                ) VALUES (%s, %s, %s, 'low', 'cached')
+                ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id), last_accessed = CURRENT_TIMESTAMP
+            """, (f"pasted_image_{filename_hash}", filename, len(image_data)))
+            cached_image_id = cursor.lastrowid
+
+    return f"/cached/{filename}", cached_image_id
+
 
 @app.route('/add-pin', methods=['POST'])
 @login_required
@@ -1748,8 +1730,6 @@ def add_pin():
 
         if raw_image_url.startswith('data:image/'):
             image_url, cached_image_id = save_pasted_image(raw_image_url)
-            if image_url is None:
-                image_url = '/static/images/default_pin.png'
         else:
             image_url = sanitize_url(raw_image_url)
 
@@ -1810,6 +1790,8 @@ def add_pin():
                          metadata={'route': request.path},
                          ip_address=request.remote_addr)
 
+        _invalidate_board_list(user['id'])
+
         # Post-commit side effects (best-effort, do not roll back the pin if these fail)
         try:
             update_pin_dimensions(pin_id, image_url)
@@ -1824,6 +1806,8 @@ def add_pin():
                 print(f"Failed to queue image for caching: {e}")
 
         return jsonify({'success': True, 'pin_id': pin_id})
+    except GalleryError as error:
+        return jsonify(error=error.message), error.status
     except Exception as e:
         print(f"Error adding pin: {str(e)}")
         return jsonify({"error": "Failed to add pin"}), 500
@@ -1847,16 +1831,6 @@ def _record_gallery_change(cursor, pin, user, before, action):
                  actor_email=user.get('email'), before={'images': before},
                  after={'images': snapshot_images(cursor, pin['id'])},
                  metadata={'route': request.path}, ip_address=request.remote_addr)
-
-
-def _invalidate_pin_views(user_id):
-    if redis_client:
-        # Invalidate after commit so another reader cannot repopulate old covers.
-        try:
-            for key in redis_client.scan_iter(match=f"view:{user_id}:*"):
-                redis_client.delete(key)
-        except Exception:
-            app.logger.warning('Could not invalidate image view cache', exc_info=True)
 
 
 @app.route('/api/pin/<int:pin_id>/images', methods=['GET'])
@@ -1925,7 +1899,7 @@ def upload_pin_image(pin_id):
             action = 'replace' if replace_id is not None else 'add'
             images = mutate_gallery(cursor, pin, action, image_id=replace_id, upload=upload)
             _record_gallery_change(cursor, pin, user, before, action)
-        _invalidate_pin_views(user['id'])
+        _invalidate_board_list(user['id'])
         return _gallery_json(images)
     except GalleryError as error:
         return jsonify(error=error.message), error.status
@@ -1952,7 +1926,7 @@ def manage_pin_images(pin_id):
             images = mutate_gallery(cursor, pin, data['action'], image_id=data.get('image_id'),
                                     image_ids=data.get('image_ids'))
             _record_gallery_change(cursor, pin, user, before, data['action'])
-        _invalidate_pin_views(user['id'])
+        _invalidate_board_list(user['id'])
         return _gallery_json(images)
     except GalleryError as error:
         return jsonify(error=error.message), error.status
@@ -2062,7 +2036,7 @@ def update_pin(pin_id):
                          ip_address=request.remote_addr)
 
         if raw_image_url is not None:
-            _invalidate_pin_views(user['id'])
+            _invalidate_board_list(user['id'])
         return jsonify({'success': True, 'pin_id': pin_id})
     except GalleryError as error:
         return jsonify(error=error.message), error.status
@@ -2362,8 +2336,7 @@ def create_board():
                              metadata={'route': request.path},
                              ip_address=request.remote_addr)
 
-            if redis_client:
-                redis_client.delete(f"view:{user['id']}:/")
+            _invalidate_board_list(user['id'])
             return jsonify({
                 'success': True,
                 'board_id': board_id,
@@ -2422,8 +2395,7 @@ def move_pin(pin_id):
                          metadata={'route': request.path},
                          ip_address=request.remote_addr)
 
-        if redis_client:
-            redis_client.delete(f"view:{user['id']}:/")
+        _invalidate_board_list(user['id'])
         return jsonify({'success': True})
     except mysql.connector.Error as e:
         return jsonify({"error": str(e)}), 500
@@ -2624,8 +2596,7 @@ def rename_board(board_id):
                          metadata={'route': request.path},
                          ip_address=request.remote_addr)
 
-        if redis_client:
-            redis_client.delete(f"view:{user['id']}:/")
+        _invalidate_board_list(user['id'])
         return jsonify({"success": True})
     except Exception as e:
         print(f"Error renaming board: {str(e)}")
@@ -2695,8 +2666,7 @@ def move_board(board_id):
                          metadata={'route': request.path},
                          ip_address=request.remote_addr)
 
-        if redis_client:
-            redis_client.delete(f"view:{user['id']}:/")
+        _invalidate_board_list(user['id'])
         return jsonify({"success": True})
     except Exception as e:
         print(f"Error moving board: {str(e)}")
@@ -2731,8 +2701,7 @@ def delete_board(board_id):
                          metadata={'route': request.path},
                          ip_address=request.remote_addr)
 
-        if redis_client:
-            redis_client.delete(f"view:{user['id']}:/")
+        _invalidate_board_list(user['id'])
         return jsonify({"success": True})
     except Exception as e:
         print(f"Error deleting board: {str(e)}")
@@ -2774,8 +2743,7 @@ def set_board_image(board_id):
                          metadata={'route': request.path},
                          ip_address=request.remote_addr)
 
-        if redis_client:
-            redis_client.delete(f"view:{user['id']}:/")
+        _invalidate_board_list(user['id'])
 
         return jsonify({"success": True, "message": "Board image updated successfully"})
     except Exception as e:
@@ -2822,8 +2790,7 @@ def set_section_image(section_id):
                          metadata={'route': request.path, 'board_id': section['board_id']},
                          ip_address=request.remote_addr)
 
-        if redis_client:
-            redis_client.delete(f"view:{user['id']}:/")
+        _invalidate_board_list(user['id'])
 
         return jsonify({
             "success": True,
@@ -3154,12 +3121,21 @@ def get_board_pins(board_id):
     """
     user = get_current_user()
     offset = request.args.get('offset', 0, type=int)
-    limit = request.args.get('limit', 40, type=int)
-    section_id = request.args.get('section_id')
+    limit = request.args.get('limit', BOARD_PAGE_SIZE, type=int)
+    section_id = request.args.get('section_id', type=int)
+    if request.args.get('section_id') == 'undefined':
+        section_id = 'undefined'
     
-    # Cap limit to prevent massive queries
-    limit = min(limit, 200)
-    
+    limit = max(1, min(limit, 200))
+    before = 'before' in request.args
+    if before and 'after' in request.args:
+        return jsonify(error='Choose one page direction'), 400
+    raw_cursor = request.args.get('before' if before else 'after')
+    try:
+        anchor = _parse_board_cursor(raw_cursor) if raw_cursor is not None else None
+    except ValueError:
+        return jsonify(error='Invalid board page cursor'), 400
+
     db = None
     cursor = None
     try:
@@ -3171,88 +3147,15 @@ def get_board_pins(board_id):
         if not cursor.fetchone():
             return jsonify({"error": "Board not found"}), 404
         
-        # Build query.
-        # See note in board() route: join cached_images without filtering on
-        # cache_status so dimensions from "pending" dims-only rows are visible
-        # for layout stability. Mask the cached_filename when the file isn't
-        # actually on disk yet.
-        query = """
-            SELECT p.*, (SELECT COUNT(*) FROM pin_images gi WHERE gi.pin_id = p.id) AS image_count,
-                   (SELECT gi.preview_url FROM pin_images gi WHERE gi.pin_id = p.id ORDER BY gi.position, gi.id LIMIT 1) AS cover_preview_url, s.name as section_name, b.name as board_name,
-                   CASE
-                       WHEN ci.cache_status = 'cached'
-                        AND ci.cached_filename IS NOT NULL
-                        AND ci.cached_filename NOT LIKE '%%.placeholder'
-                       THEN ci.cached_filename
-                       ELSE NULL
-                   END AS cached_filename,
-                   ci.cache_status,
-                   COALESCE(NULLIF((SELECT gi.width FROM pin_images gi WHERE gi.pin_id = p.id ORDER BY gi.position, gi.id LIMIT 1), 0), ci.width) AS cached_width, COALESCE(NULLIF((SELECT gi.height FROM pin_images gi WHERE gi.pin_id = p.id ORDER BY gi.position, gi.id LIMIT 1), 0), ci.height) AS cached_height
-            FROM pins p
-            LEFT JOIN sections s ON p.section_id = s.id
-            LEFT JOIN boards b ON p.board_id = b.id
-            LEFT JOIN cached_images ci ON p.cached_image_id = ci.id
-            WHERE p.board_id = %s AND p.user_id = %s
-        """
-        params = [board_id, user['id']]
-        
-        # Add section filtering
-        if section_id:
-            if section_id == 'all':
-                pass # No filter
-            elif section_id == 'undefined':
-                query += " AND p.section_id IS NULL"
-            else:
-                try:
-                    s_id = int(section_id)
-                    query += " AND p.section_id = %s"
-                    params.append(s_id)
-                except ValueError:
-                    pass # Invalid section ID, ignore
-                    
-        # Add ordering and pagination
-        query += " ORDER BY p.created_at DESC, p.id ASC LIMIT %s OFFSET %s"
-        params.extend([limit, offset])
-
-        try:
-            cursor.execute(query, tuple(params))
-        except Exception as query_err:
-            # cached_images table may not exist on older installs — retry without that join
-            print(f"Board pins query error, retrying without cached_images join: {query_err}")
-            fallback_query = """
-                SELECT p.*, (SELECT COUNT(*) FROM pin_images gi WHERE gi.pin_id = p.id) AS image_count,
-                   (SELECT gi.preview_url FROM pin_images gi WHERE gi.pin_id = p.id ORDER BY gi.position, gi.id LIMIT 1) AS cover_preview_url, s.name as section_name, b.name as board_name,
-                       NULL as cached_filename, NULL as cache_status,
-                       NULL as cached_width, NULL as cached_height
-                FROM pins p
-                LEFT JOIN sections s ON p.section_id = s.id
-                LEFT JOIN boards b ON p.board_id = b.id
-                WHERE p.board_id = %s AND p.user_id = %s
-            """
-            fallback_params = [board_id, user['id']]
-            if section_id:
-                if section_id == 'all':
-                    pass
-                elif section_id == 'undefined':
-                    fallback_query += " AND p.section_id IS NULL"
-                else:
-                    try:
-                        s_id = int(section_id)
-                        fallback_query += " AND p.section_id = %s"
-                        fallback_params.append(s_id)
-                    except ValueError:
-                        pass
-            fallback_query += " ORDER BY p.created_at DESC, p.id ASC LIMIT %s OFFSET %s"
-            fallback_params.extend([limit, offset])
-            cursor.execute(fallback_query, tuple(fallback_params))
-
-        pins = cursor.fetchall()
-
-        return jsonify({
-            'success': True,
-            'pins': pins,
-            'has_more': len(pins) == limit
-        })
+        rows = _board_pin_page(cursor, board_id, user['id'], limit + 1,
+                               offset=0 if anchor else max(0, offset), section=section_id,
+                               anchor=anchor, before=before)
+        pins = rows[:limit]
+        if before:
+            pins.reverse()
+        return jsonify(success=True, pins=pins, has_more=len(rows) > limit,
+                       first_cursor=_board_cursor(pins[0]) if pins else None,
+                       last_cursor=_board_cursor(pins[-1]) if pins else None)
 
     except Exception as e:
         print(f"Error fetching board pins: {str(e)}")
@@ -3298,7 +3201,7 @@ def api_boards():
             except Exception:
                 pass
 
-def _board_status_data(user_id, board_id):
+def _board_status_data(user_id, board_id, *, summary=False):
     """
     Build the snapshot dict for one board: counts + per-pin lists used by the
     client to update the DOM. Returns None if the board doesn't belong to user_id.
@@ -3333,7 +3236,9 @@ def _board_status_data(user_id, board_id):
             LEFT JOIN url_health uh ON p.id = uh.pin_id
             WHERE p.board_id = %s AND p.user_id = %s
         """, (board_id, user_id))
-        stats = cursor.fetchone()
+        counts = {"success": True, **cursor.fetchone()}
+        if summary:
+            return counts
 
         cursor.execute("""
             SELECT p.id, ci.cached_filename
@@ -3351,16 +3256,7 @@ def _board_status_data(user_id, board_id):
         extracted_pins = cursor.fetchall()
 
         return {
-            "success": True,
-            "total_pins": stats['total_pins'],
-            "uncached_count": stats['uncached_count'],
-            "cached_count": stats['cached_count'],
-            "extracted_count": stats['extracted_count'],
-            "pins_with_links": stats['pins_with_links'],
-            "health_checked_count": stats['health_checked_count'],
-            "live_links": stats['live_links'],
-            "broken_links": stats['broken_links'],
-            "archived_links": stats['archived_links'],
+            **counts,
             "cached_pins": [{"id": p["id"], "cached_filename": p["cached_filename"]} for p in cached_pins],
             "extracted_pins": [{"id": p["id"], "color1": p["dominant_color_1"], "color2": p["dominant_color_2"]} for p in extracted_pins],
         }
@@ -3382,7 +3278,7 @@ def _board_status_data(user_id, board_id):
 def board_status(board_id):
     user = get_current_user()
     try:
-        data = _board_status_data(user['id'], board_id)
+        data = _board_status_data(user['id'], board_id, summary=request.args.get('summary') == '1')
         if data is None:
             return jsonify({"error": "Board not found"}), 404
         return jsonify(data)
@@ -3735,8 +3631,7 @@ def delete_pin(pin_id):
                          metadata={'route': request.path, 'board_id': board_id},
                          ip_address=request.remote_addr)
 
-        if redis_client:
-            redis_client.delete(f"view:{user['id']}:/")
+        _invalidate_board_list(user['id'])
 
         return jsonify({'success': True, 'board_id': board_id})
     except Exception as e:
@@ -4311,10 +4206,7 @@ def audit_undo(audit_id):
                 ip_address=request.remote_addr,
             )
 
-        try:
-            redis_client.delete(f"view:{user['id']}:/")
-        except Exception:
-            pass
+        _invalidate_board_list(user['id'])
         return jsonify({'success': True, 'result': result})
     except PermissionError as e:
         return jsonify({'error': str(e)}), 403

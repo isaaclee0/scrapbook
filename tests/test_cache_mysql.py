@@ -4,6 +4,7 @@ CACHE_TEST_MYSQL_PORT=<published test container port> python -m unittest tests.t
 Never points at the app's DB_HOST/DB_NAME or reads production credentials.
 """
 import io
+import base64
 import os
 import re
 import tempfile
@@ -113,6 +114,21 @@ class CacheMysqlTests(unittest.TestCase):
         self.assertEqual(result,{'selected':2,'cached':0,'failed_or_skipped':2})
         self.assertEqual({r['failure_kind'] for r in self.sql('SELECT failure_kind FROM cached_images')}, {'unsupported','retryable'})
         self.assertEqual(cache_worker.uncached_count(),0)
+
+    def test_pasting_the_same_image_again_reuses_the_saved_image(self):
+        import app as app_module
+        image = io.BytesIO()
+        Image.new('RGB', (2, 3), 'blue').save(image, 'PNG')
+        url = 'data:image/png;base64,' + base64.b64encode(image.getvalue()).decode()
+        with patch.object(app_module.app, 'root_path', self.directory.name), \
+             patch.object(app_module, 'get_db_connection', self.connect):
+            first = app_module.save_pasted_image(url)
+            second = app_module.save_pasted_image(url)
+            self.assertIsNotNone(first[1])
+            self.assertEqual(second, first)
+            saved = Path(self.directory.name, 'static/cached_images', Path(first[0]).name)
+            self.assertEqual(saved.read_bytes(), image.getvalue())
+        self.assertEqual(len(self.sql('SELECT id FROM cached_images')), 1)
 
     def test_duplicate_urls_share_one_failure_attempt_per_batch(self):
         for _ in range(6):

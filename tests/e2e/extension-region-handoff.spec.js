@@ -61,13 +61,20 @@ for (const failure of ['capture', 'handoff', 'rejection']) {
       };
     }, failure);
     await page.addScriptTag({ path: contentScript });
-    await page.evaluate(() => window.extensionListener({ type: 'START_REGION_CAPTURE' }));
+    await page.evaluate(() => {
+      window.extensionListener({ type: 'START_REGION_CAPTURE' });
+      window.extensionListener({ type: 'START_REGION_CAPTURE' });
+    });
     await page.mouse.move(10, 10);
     await page.mouse.down();
     await page.mouse.move(80, 80);
     await page.mouse.up();
     await page.locator('.rs-use').click();
-    await expect(page.locator('.rs-error')).toBeVisible();
+    const notice = page.getByRole('dialog', { name: 'Could not send this capture to Scrappl.' });
+    await expect(notice).toBeVisible();
+    if (failure === 'handoff') await page.keyboard.press('Escape');
+    else await notice.getByRole('button', { name: 'OK' }).click();
+    await expect(notice).toHaveCount(0);
     await expect(page.locator('.rs-box')).toBeVisible();
     await expect(page.locator('.rs-use')).toBeVisible();
     await page.evaluate(() => {

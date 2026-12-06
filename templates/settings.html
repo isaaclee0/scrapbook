@@ -136,7 +136,7 @@
             });
             const data = await res.json();
             if (!res.ok) {
-                showToast(data.error || 'Failed to create token');
+                showNotificationDialog(data.error || 'Failed to create token');
                 return;
             }
             revealValue.textContent = data.token;
@@ -169,7 +169,7 @@
             revokeModal.style.display = 'none';
             if (!res.ok) {
                 const data = await res.json().catch(() => ({}));
-                showToast(data.error || 'Failed to revoke token');
+                showNotificationDialog(data.error || 'Failed to revoke token');
                 pendingRevokeId = null;
                 return;
             }
@@ -178,7 +178,7 @@
         } catch (err) {
             revokeModal.style.display = 'none';
             pendingRevokeId = null;
-            showToast('Failed to revoke token');
+            showNotificationDialog('Failed to revoke token');
         } finally {
             revokeModalConfirm.disabled = false;
         }

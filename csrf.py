@@ -9,21 +9,25 @@ import hmac
 import hashlib
 import os
 from functools import wraps
-from flask import request, jsonify
+from flask import g, request, jsonify
 
 CSRF_SECRET = (os.getenv('JWT_SECRET_KEY', 'change-this-in-production')).encode()
 
 
-def issue_csrf_token(session_token: str) -> str:
+def issue_csrf_token(session_token: str, verified_session=None) -> str:
     if not session_token:
         return ''
+    # Renewal carries the original form token in the signed session so pages
+    # opened before, during and after renewal can all submit with the new cookie.
+    if verified_session and verified_session.get('csrf_token'):
+        return verified_session['csrf_token']
     return hmac.new(CSRF_SECRET, session_token.encode(), hashlib.sha256).hexdigest()
 
 
-def verify_csrf(session_token: str, presented: str) -> bool:
+def verify_csrf(session_token: str, presented: str, verified_session=None) -> bool:
     if not session_token or not presented:
         return False
-    expected = issue_csrf_token(session_token)
+    expected = issue_csrf_token(session_token, verified_session)
     return hmac.compare_digest(expected, presented)
 
 
@@ -45,7 +49,7 @@ def require_csrf(view):
         if not presented:
             body = request.get_json(silent=True) or {}
             presented = body.get('csrf_token', '') if isinstance(body, dict) else ''
-        if not verify_csrf(session_token, presented or ''):
+        if not verify_csrf(session_token, presented or '', getattr(g, '_session_payload', None)):
             return jsonify({"error": "CSRF token missing or invalid"}), 403
         return view(*args, **kwargs)
     return wrapper

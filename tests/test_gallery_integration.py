@@ -5,10 +5,12 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse, unquote
 
 from PIL import Image
+from bs4 import BeautifulSoup
 
 import app as app_module
 from audit_helpers import snapshot_pin, snapshot_board
@@ -85,6 +87,7 @@ class GalleryIntegrationTests(unittest.TestCase):
             patch.object(app_module, 'get_current_user', return_value={'id': 7, 'email': 'owner@example.test'}),
             patch.object(app_module, 'tx', transaction),
             patch.object(app_module, 'get_db_connection', return_value=Connection()),
+            patch.object(app_module.app, 'template_folder', str(Path(__file__).resolve().parents[1] / 'templates')),
             patch.object(app_module.app, 'root_path', self.temp.name),
             patch.object(app_module, 'redis_client', None),
         ):
@@ -120,6 +123,16 @@ class GalleryIntegrationTests(unittest.TestCase):
         self.assertEqual([image['id'] for image in restored], [ids[1], ids[0]])
         self.assertEqual(restored[0]['image_url'], made_cover.json['images'][0]['image_url'])
 
+    def test_home_uses_uploaded_board_preview_and_preserves_original_cover(self):
+        image = self.upload().json['images'][1]
+        self.db.execute('UPDATE boards SET default_image_url=? WHERE id=9', (image['image_url'],))
+        page = self.client.get('/')
+        cover = BeautifulSoup(page.data, 'html.parser').select_one('.board-image')
+        self.assertEqual(cover['src'], image['preview_url'])
+        self.assertEqual(cover['data-original-url'], image['image_url'])
+        self.assertEqual(self.db.execute('SELECT default_image_url FROM boards WHERE id=9').fetchone()[0],
+                         image['image_url'])
+
     def test_board_delete_undo_restores_gallery_ids_and_order(self):
         uploaded = self.upload().json['images']
         cursor = SqliteCursor(self.db)
@@ -141,6 +154,72 @@ class GalleryIntegrationTests(unittest.TestCase):
         self.assertEqual([image['id'] for image in images], [image['id'] for image in uploaded])
         self.assertEqual(images[0]['image_url'], 'https://example.test/new-cake.png')
         self.assertEqual(images[1]['image_url'], uploaded[1]['image_url'])
+
+    def test_board_revalidation_reflects_pin_edits_with_the_same_pin_count(self):
+        with patch.dict('os.environ', {'FLASK_ENV': 'production'}):
+            initial = self.client.get('/board/9')
+            self.assertEqual(initial.status_code, 200)
+            tag = {'If-None-Match': initial.headers['ETag']}
+            self.assertEqual(self.client.get('/board/9', headers=tag).status_code, 304)
+            saved = self.client.post('/update-pin/42', headers=self.headers, json={'title': 'Sponge cake'})
+            self.assertEqual(saved.status_code, 200)
+            updated = self.client.get('/board/9', headers=tag)
+            self.assertEqual(updated.status_code, 200)
+            self.assertIn('Sponge cake', updated.get_data(as_text=True))
+            self.assertTrue(updated.cache_control.no_cache)
+
+    def test_highlight_opens_bounded_window_with_stable_neighbour_pages(self):
+        self.db.executemany('''INSERT INTO pins (id,user_id,board_id,title,image_url,created_at)
+            VALUES (?,7,9,'Photo','/photo.jpg',?)''',
+            [(i, '2026-10-15 12:00:00' if i < 170 else None) for i in range(100, 200)])
+        expected = [row[0] for row in self.db.execute('''SELECT id FROM pins WHERE board_id=9
+            AND user_id=7 ORDER BY created_at DESC, id ASC''')]
+        def grid(target):
+            page = self.client.get('/board/9?highlight=' + str(target))
+            self.assertEqual(page.status_code, 200)
+            return BeautifulSoup(page.data, 'html.parser').select_one('#pinsGrid')
+        def ids(container):
+            return [int(card['data-pin-id']) for card in container.select('.pin-card')]
+        middle = grid(155)
+        self.assertEqual(ids(middle), expected[35:75])
+        # Changes ahead of the first page must not shift the next page. The
+        # old boundary itself can also disappear between scroll requests.
+        self.db.execute("INSERT INTO pins(id,user_id,board_id,title,image_url,created_at) VALUES (201,7,9,'New','/new.jpg','2026-10-16 12:00:00')")
+        self.db.execute('DELETE FROM pins WHERE id=?', (ids(middle)[-1],))
+        for direction, want in [('before', [201] + expected[:35]), ('after', expected[75:])]:
+            page = self.client.get('/api/board/9/pins', query_string={
+                direction: middle['data-first-cursor' if direction == 'before' else 'data-last-cursor'],
+                'limit': 40})
+            self.assertEqual([pin['id'] for pin in page.json['pins']], want)
+            self.assertFalse(page.json['has_more'])
+        self.assertEqual(ids(grid(43)), ([201] + expected)[:40])  # another user's pin
+        self.assertEqual(ids(grid('invalid')), ([201] + expected)[:40])
+        self.assertEqual(ids(grid(199))[-1], 199)
+
+    def test_uploaded_pin_renders_and_hydrates_preview_with_original_for_fullscreen(self):
+        image = self.upload().json['images'][1]
+        self.client.post('/api/pin/42/images/manage', headers=self.headers,
+                         json={'action': 'cover', 'image_id': image['id']})
+        page = BeautifulSoup(self.client.get('/pin/42').data, 'html.parser')
+        cover = page.select_one('[data-pin-gallery] .pin-image')
+        self.assertEqual(cover['src'], image['preview_url'])
+        hydrated = self.client.get('/api/pin/42/images').json['images'][0]
+        self.assertEqual(hydrated['display_url'], cover['src'])
+        self.assertEqual(hydrated['image_url'], image['image_url'])
+
+    def test_board_status_summary_skips_the_per_pin_lists(self):
+        for column in ('colors_extracted INTEGER', 'dominant_color_1 TEXT', 'dominant_color_2 TEXT'):
+            self.db.execute(f'ALTER TABLE pins ADD COLUMN {column}')
+        self.db.execute("UPDATE pins SET colors_extracted=1 WHERE id=42")
+        queries = []
+        self.db.set_trace_callback(queries.append)
+        counts = self.client.get('/api/board-status/9?summary=1').json
+        self.assertEqual(counts['extracted_count'], 1)
+        self.assertNotIn('extracted_pins', counts)
+        self.assertEqual(sum(q.lstrip().startswith('SELECT') for q in queries), 2)
+        snapshot = self.client.get('/api/board-status/9').json
+        self.assertEqual([pin['id'] for pin in snapshot['extracted_pins']], [42])
+        self.assertEqual(snapshot['cached_pins'], [])
 
     def test_foreign_pin_upload_and_foreign_image_management_fail(self):
         uploaded = self.upload().json['images']
@@ -182,6 +261,13 @@ class GalleryIntegrationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400, response.json)
         self.assertEqual(self.client.get('/api/pin/42/images').json['images'], images)
 
+    def test_invalid_paste_is_reported_before_creating_a_pin(self):
+        response = self.client.post('/add-pin', headers=self.headers, json={
+            'board_id': 9, 'title': 'Cake', 'image_url': 'data:image/png;base64',
+        })
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM pins').fetchone()[0], 2)
+
     def test_stale_browser_metadata_cannot_overwrite_new_cover(self):
         images = self.upload().json['images']
         self.client.post('/api/pin/42/images/manage', headers=self.headers,
@@ -200,15 +286,12 @@ class GalleryIntegrationTests(unittest.TestCase):
     def test_image_view_cache_is_invalidated_after_commit(self):
         outer = self
         class Cache:
-            def scan_iter(self, **kwargs):
-                outer.events.append('invalidate')
-                return ['view:7:/']
             def delete(self, key):
-                pass
+                outer.events.append(('invalidate', key))
         with patch.object(app_module, 'redis_client', Cache()):
             response = self.upload()
         self.assertEqual(response.status_code, 200, response.json)
-        self.assertEqual(self.events, ['commit', 'invalidate'])
+        self.assertEqual(self.events, ['commit', ('invalidate', 'boards:v1:7')])
 
     def test_immediate_dimensions_keep_gallery_cache_and_cover_colours(self):
         for existing_cache in (False, True):

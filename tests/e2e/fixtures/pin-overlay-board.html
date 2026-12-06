@@ -49,7 +49,7 @@
   <script>
     window.refreshCalls = [];
     window.layoutCalls = [];
-    window.toastCalls = [];
+    window.noticeCalls = [];
     window.activeSectionFilter = 'all';
     window.scrapbookMasonry = {
       layout: () => window.layoutCalls.push('layout')
@@ -117,7 +117,7 @@
           }
           return refreshBoardPinCard(pinId, change);
         },
-        showToast: message => window.toastCalls.push(message),
+        showNotificationDialog: message => window.noticeCalls.push(message),
         readyTimeoutMs: 250
       });
     window.overlayController = window.createFixtureOverlayController();

@@ -91,7 +91,7 @@ test('file drag feedback appears over the image without taking layout space', as
   await expect(page.getByText('Image added', { exact: true })).toBeVisible();
 });
 
-test('upload feedback overlays the image and success disappears without moving focus', async ({ page }, testInfo) => {
+test('upload progress and completion share a modal until dismissed and restore focus', async ({ page }) => {
   await page.clock.install();
   await prepare(page);
   const surface = page.locator('.pin-image-container');
@@ -109,25 +109,23 @@ test('upload feedback overlays the image and success disappears without moving f
   finishUpload();
   const added = page.getByText('Image added', { exact: true });
   await expect(added).toBeVisible();
-  const feedback = await added.boundingBox();
-  expect(feedback.y).toBeGreaterThan(before.y);
-  expect(feedback.y + feedback.height).toBeLessThan(before.y + before.height);
+  const notice = page.getByRole('dialog', {name: 'Image uploads'});
+  await expect(notice.getByRole('button', {name: 'OK'})).toBeFocused();
   expect(await surface.boundingBox()).toEqual(before);
-  await expect(page.locator('[data-pin-gallery]')).toBeFocused();
-  await expect(page.getByText('image.png: Added', { exact: true })).toHaveCount(0);
-  await page.screenshot({ path: testInfo.outputPath('upload-toast.png') });
   await page.clock.runFor(4000);
+  await expect(added).toBeVisible();
+  await page.keyboard.press('Escape');
   await expect(added).toBeHidden();
   await expect(page.locator('[data-pin-gallery]')).toBeFocused();
   expect(await surface.boundingBox()).toEqual(before);
 });
 
-test('a new upload restarts the success toast lifetime and batches get one summary', async ({ page }) => {
+test('each batch gets one modal summary', async ({ page }) => {
   await page.clock.install();
   await prepare(page);
   await page.locator('[data-gallery-files]').setInputFiles({ name: 'first.png', mimeType: 'image/png', buffer: png });
   await expect(page.getByText('Image added', { exact: true })).toBeVisible();
-  await page.clock.runFor(2400);
+  await page.getByRole('button', {name: 'OK', exact: true}).click();
   await page.locator('[data-gallery-files]').setInputFiles([
     { name: 'second.png', mimeType: 'image/png', buffer: png },
     { name: 'third.png', mimeType: 'image/png', buffer: png }
@@ -137,7 +135,8 @@ test('a new upload restarts the success toast lifetime and batches get one summa
   await expect(page.locator('[data-gallery-position]')).toHaveText('1 / 6');
   await page.clock.runFor(1000);
   await expect(summary).toBeVisible();
-  await page.clock.runFor(3000);
+  await expect(page.getByRole('dialog')).toHaveCount(1);
+  await page.getByRole('button', {name: 'OK', exact: true}).click();
   await expect(summary).toBeHidden();
 });
 
@@ -197,13 +196,15 @@ test('multi-file add reports failures per file and retries, replacement preserve
   await prepare(page, { fail: 'bad.png', query: '?image=2' });
   await page.locator('[data-gallery-files]').setInputFiles([{ name: 'bad.png', mimeType: 'image/png', buffer: png }, { name: 'good.png', mimeType: 'image/png', buffer: png }]);
   await expect(page.getByText('Image added', { exact: true })).toBeVisible();
-  await page.clock.runFor(4000);
+  await page.getByRole('button', {name: 'OK', exact: true}).click();
   await expect(page.getByText('Image added', { exact: true })).toBeHidden();
+  await page.getByRole('button', {name: 'Review failed uploads'}).click();
   await expect(page.getByRole('button', { name: 'Retry bad.png' })).toBeVisible();
   await page.getByRole('button', { name: 'Retry bad.png' }).click();
   await expect(page.getByText('Image added', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Retry bad.png' })).toHaveCount(0);
   await expect(page.locator('[data-gallery-position]')).toHaveText('2 / 5');
+  await page.getByRole('button', {name: 'OK', exact: true}).click();
   await page.locator('[data-gallery-replacement]').setInputFiles({ name: 'replace.png', mimeType: 'image/png', buffer: png });
   await expect(page.locator('.pin-image')).toHaveAttribute('src', '/display-99.png');
   await expect(page.getByText('Image replaced', { exact: true })).toBeVisible();
@@ -217,9 +218,11 @@ test('paste is scoped to add area, drop adds files, horizontal swipe leaves vert
   await page.locator('[data-gallery-add]').evaluate(el => { const data = new DataTransfer(); data.items.add(new File(['paste'], 'paste.png', {type:'image/png'})); el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, clipboardData: data })); });
   await expect(page.locator('[data-gallery-position]')).toHaveText('1 / 4');
   await expect(page.getByText('Image added', { exact: true })).toBeVisible();
+  await page.getByRole('button', {name: 'OK', exact: true}).click();
   await page.locator('[data-gallery-add]').evaluate(el => { const data = new DataTransfer(); data.items.add(new File(['drop'], 'drop.png', {type:'image/png'})); el.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: data })); });
   await expect(page.locator('[data-gallery-position]')).toHaveText('1 / 5');
   await expect(page.getByText('Image added', { exact: true })).toBeVisible();
+  await page.getByRole('button', {name: 'OK', exact: true}).click();
   const surface = page.locator('.pin-image-container');
   const swipe = async (dx, dy) => surface.evaluate((el, delta) => { el.dispatchEvent(new PointerEvent('pointerdown', { bubbles:true, pointerId:1, pointerType:'touch', clientX:200, clientY:200 })); el.dispatchEvent(new PointerEvent('pointerup', { bubbles:true, pointerId:1, pointerType:'touch', clientX:200+delta[0], clientY:200+delta[1] })); }, [dx, dy]);
   await swipe(5, 90);
@@ -235,8 +238,11 @@ test('empty galleries have no placeholder attachment and added images enable too
   await openActions(page);
   await expect(page.getByRole('button', { name: 'Remove image', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Set as board image', exact: true })).toBeDisabled();
+  await page.keyboard.press('Escape');
   await page.locator('[data-gallery-files]').setInputFiles({ name: 'first.png', mimeType:'image/png', buffer:png });
   await expect(page.locator('[data-gallery-position]')).toHaveText('1 / 1');
+  await page.getByRole('button', {name: 'OK', exact: true}).click();
+  await openActions(page);
   await expect(page.getByRole('button', { name: 'Set as board image', exact: true })).toBeEnabled();
 });
 
@@ -257,12 +263,14 @@ test('missing display cache and thumbnail fall back to the selected original onc
   expect(await page.evaluate(()=>window.pinGallery.readableUrl())).toBe('/display-99.png');
 });
 
-test('failed cache and original show local error while navigation and original retry remain usable', async ({ page }) => {
+test('failed cache and original open an error modal with retry and preserve gallery navigation', async ({ page }) => {
   let originalHealthy=false;
   const requests=[];
   await prepare(page, { imageRequests:requests, imageStatus:url=>url==='/display-1.png'||(url==='/original-1.png'&&!originalHealthy)?404:200 });
   await expect(page.getByRole('button',{name:'Retry image',exact:true})).toBeVisible();
   await expect(page.locator('.pin-image')).toHaveAttribute('src','/original-1.png');
+  await expect(page.getByRole('dialog')).toContainText('This image could not load.');
+  await page.getByRole('dialog').getByRole('button',{name:'OK'}).click();
   await page.getByRole('button',{name:'Next image',exact:true}).click();
   await expect(page.locator('.pin-image')).toHaveAttribute('src','/display-2.png');
   await expect(page.getByRole('button',{name:'Retry image',exact:true})).toBeHidden();
@@ -290,6 +298,7 @@ test('readable cover source preserves a healthy cache when the original has expi
 test('fullscreen source failures retry original first and recover without closing the selected image',async({page})=>{
   let originalHealthy=false;
   await prepare(page,{imageStatus:url=>['/display-1.png','/preview-1.png'].includes(url)||(url==='/original-1.png'&&!originalHealthy)?404:200});
+  await page.getByRole('dialog', {name: 'Attention needed'}).getByRole('button', {name: 'OK'}).click();
   await expect(page.getByRole('button',{name:'Retry image',exact:true})).toBeVisible();
   await openActions(page);
   await page.getByRole('button',{name:'Fullscreen image',exact:true}).click();
@@ -400,7 +409,7 @@ test('add image box reports invalid or unloadable URLs without saving', async ({
   await page.route('https://images.example.test/**', route => route.fulfill({ status: 404, body: 'missing' }));
   await page.getByRole('button', { name: 'Add images', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add an image', exact: true });
-  await dialog.getByLabel('Image URL', { exact: true }).fill('javascript:alert(1)');
+  await dialog.getByLabel('Image URL', { exact: true }).fill('javascript:void(0)');
   await expect(dialog.getByRole('alert')).toContainText('http');
   await expect(dialog.getByRole('button', { name: 'Add image', exact: true })).toBeDisabled();
   await dialog.getByLabel('Image URL', { exact: true }).fill('https://images.example.test/missing.png');

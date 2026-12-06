@@ -8,7 +8,7 @@
     h1 { font-size: 18px; } label { display: block; margin: 16px 0 4px; font-size: 13px; font-weight: 600; }
     input { width: 100%; padding: 8px; border: 2px solid #e1e5e9; border-radius: 8px; font-size: 13px; box-sizing: border-box; }
     button { margin-top: 12px; margin-right: 8px; padding: 8px 16px; border: none; border-radius: 4px; background: #2980b9; color: white; cursor: pointer; font-size: 13px; }
-    .secondary { background: #64748b; } #status { margin-top: 12px; font-size: 13px; color: #16a34a; min-height: 16px; } .hint { font-size: 12px; color: #666; }
+    .secondary { background: #64748b; } dialog { border: 0; border-radius: 12px; padding: 24px; max-width: min(360px, 90vw); box-shadow: 0 12px 40px #0003; } dialog::backdrop { background: #17232f80; } dialog p { overflow-wrap: anywhere; } dialog form { text-align: right; } .hint { font-size: 12px; color: #666; }
   </style>
 </head>
 <body>
@@ -17,7 +17,10 @@
   <label for="baseUrl">Scrappl URL for development</label>
   <input id="baseUrl" type="url" placeholder="http://localhost:8000">
   <button id="save">Save</button><button id="reset" class="secondary">Use Scrappl.com</button>
-  <div id="status"></div>
+  <dialog id="settingsNotice" aria-labelledby="status">
+    <p id="status"></p>
+    <form method="dialog"><button autofocus>OK</button></form>
+  </dialog>
   <script src="options.js"></script>
 </body>
 </html>
