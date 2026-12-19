@@ -47,7 +47,7 @@ class GalleryIntegrationTests(unittest.TestCase):
                 action TEXT, entity_type TEXT, entity_id INTEGER, actor_email TEXT,
                 before_data TEXT, after_data TEXT, metadata TEXT, request_id TEXT,
                 ip_address TEXT, outcome TEXT);
-            CREATE TABLE url_health (pin_id INTEGER, status TEXT, archive_url TEXT);
+            CREATE TABLE url_health (pin_id INTEGER, status TEXT, archive_url TEXT, url TEXT, last_checked TEXT);
             INSERT INTO boards VALUES (9, 7, 'Recipes', NULL, '2026-10-13');
             INSERT INTO sections VALUES (3, 7, 9, 'Cakes', NULL, '2026-10-13');
             INSERT INTO pins (id,user_id,board_id,section_id,title,image_url)
@@ -154,6 +154,16 @@ class GalleryIntegrationTests(unittest.TestCase):
         self.assertEqual([image['id'] for image in images], [image['id'] for image in uploaded])
         self.assertEqual(images[0]['image_url'], 'https://example.test/new-cake.png')
         self.assertEqual(images[1]['image_url'], uploaded[1]['image_url'])
+
+    def test_wayback_source_edit_returns_the_https_link_saved_for_the_pin_and_health_check(self):
+        response = self.client.post('/update-pin/42', headers=self.headers, json={
+            'link': 'http://web.archive.org/web/20210506070809/http://example.test/cake',
+        })
+        expected = 'https://web.archive.org/web/20210506070809/http://example.test/cake'
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertEqual(response.json.get('link'), expected)
+        self.assertEqual(self.db.execute('SELECT link FROM pins WHERE id=42').fetchone()[0], expected)
+        self.assertEqual(self.db.execute('SELECT url FROM url_health WHERE pin_id=42').fetchone()[0], expected)
 
     def test_board_revalidation_reflects_pin_edits_with_the_same_pin_count(self):
         with patch.dict('os.environ', {'FLASK_ENV': 'production'}):

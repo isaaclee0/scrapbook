@@ -1908,7 +1908,7 @@ function cancelUrlEdit() {
     const cancelButton = document.querySelector('.cancel-url-button');
     
     if (urlDisplay && urlEdit && statusIcon && saveButton && cancelButton) {
-        urlEdit.value = {{ pin.link|tojson }}; // Reset to original value
+        urlEdit.value = urlDisplay.getAttribute('href');
         urlDisplay.style.display = 'flex';
         urlEdit.style.display = 'none';
         statusIcon.style.display = 'flex';
@@ -1961,8 +1961,9 @@ function saveUrl() {
     .then(data => {
         if (data.success) {
             // Update the URL in the page
-            urlText.textContent = newUrl;
-            urlDisplay.href = newUrl;
+            urlText.textContent = data.link;
+            urlDisplay.href = data.link;
+            urlEdit.value = data.link;
             
             // Reset UI
             urlDisplay.style.display = 'flex';
@@ -2114,11 +2115,12 @@ function checkForArchive() {
                 showNotificationDialog('Archive found on Wayback Machine.', 'success');
                 archiveSection.innerHTML = `
                     <p>✅ This link is archived on Wayback Machine:</p>
-                    <a href="${data.archive_url}" class="archive-link" target="_blank" rel="noopener noreferrer">
+                    <a class="archive-link" target="_blank" rel="noopener noreferrer">
                         <i class="fas fa-archive"></i>
                         View Archived Version
                     </a>
                 `;
+                archiveSection.querySelector('.archive-link').href = data.archive_url;
             } else {
                 // No archive found
                 statusMsg.textContent = '';

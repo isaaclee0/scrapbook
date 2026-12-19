@@ -126,11 +126,27 @@ def sanitize_string(s, max_length=None):
     return s
 
 
+def _https_wayback_url(url):
+    """Upgrade only the Wayback origin, preserving the captured URL verbatim."""
+    if not url:
+        return url
+    return re.sub(r'^http://web\.archive\.org(?::80)?(?=[/?#]|$)',
+                  'https://web.archive.org', url, flags=re.IGNORECASE | re.ASCII)
+
+
+def _normalize_pin_links(pin):
+    """Serve legacy Wayback links over HTTPS without rewriting saved pins."""
+    for field in ('link', 'archive_url', 'url'):
+        if pin.get(field):
+            pin[field] = _https_wayback_url(pin[field])
+    return pin
+
+
 def sanitize_url(url, max_length=2048):
     if not isinstance(url, str):
         return ''
     
-    url = url.strip()
+    url = _https_wayback_url(url.strip())
     
     # Check for data URLs (for pasted images) - these should be handled by save_pasted_image() function
     if url.startswith('data:image/'):
@@ -222,7 +238,7 @@ def _check_wayback_archive(url):
         if response.status_code == 200:
             data = response.json()
             if data.get('archived_snapshots', {}).get('closest', {}).get('available'):
-                return data['archived_snapshots']['closest']['url']
+                return _https_wayback_url(data['archived_snapshots']['closest']['url'])
     except Exception as e:
         print(f"Error checking Wayback Machine for {url}: {e}")
     return None
@@ -1211,7 +1227,7 @@ def _board_pin_page(cursor, board_id, user_id, limit, *, offset=0, section=None,
             NULL AS cached_filename, NULL AS cache_status,
             cover.width AS cached_width, cover.height AS cached_height
         """, ''), tuple(params))
-    return cursor.fetchall()
+    return [_normalize_pin_links(pin) for pin in cursor.fetchall()]
 
 
 @app.route('/board/<int:board_id>')
@@ -1383,7 +1399,7 @@ def search():
         """
         
         cursor.execute(pin_sql, (search_term, search_term, user['id']))
-        matching_pins = cursor.fetchall()
+        matching_pins = [_normalize_pin_links(pin) for pin in cursor.fetchall()]
         
         # REMOVED: Blocking dimension calculation - let the background processor handle it
         
@@ -1452,7 +1468,7 @@ def search_pins_api():
         """
         
         cursor.execute(pin_sql, (search_term, search_term, user['id'], limit, offset))
-        matching_pins = cursor.fetchall()
+        matching_pins = [_normalize_pin_links(pin) for pin in cursor.fetchall()]
         
         return jsonify({
             "success": True,
@@ -2038,6 +2054,8 @@ def update_pin(pin_id):
 
         if raw_image_url is not None:
             _invalidate_board_list(user['id'])
+        if link is not None:
+            return jsonify(success=True, pin_id=pin_id, link=link)
         return jsonify({'success': True, 'pin_id': pin_id})
     except GalleryError as error:
         return jsonify(error=error.message), error.status
@@ -2107,7 +2125,7 @@ def view_pin(pin_id):
         sections = cursor.fetchall()
         print(f"view_pin: sections fetched count={len(sections)}")
 
-        return render_template('pin.html', pin=pin, boards=boards, sections=sections,
+        return render_template('pin.html', pin=_normalize_pin_links(pin), boards=boards, sections=sections,
                                embedded=embedded)
     except mysql.connector.errors.InterfaceError as e:
         # Handle "Unread result found" errors specifically
@@ -2183,7 +2201,7 @@ def get_pin_card(pin_id):
         pin = cursor.fetchone()
         if not pin:
             return jsonify({"error": "Pin not found", "success": False}), 404
-        return jsonify({"success": True, "pin": pin})
+        return jsonify({"success": True, "pin": _normalize_pin_links(pin)})
     except Exception as e:
         print(f"Error fetching pin card: {str(e)}")
         return jsonify({"error": "Failed to fetch pin card", "success": False}), 500
@@ -2882,6 +2900,7 @@ def link_health_recent():
         
         # Convert datetime objects to strings
         for check in recent_checks:
+            _normalize_pin_links(check)
             if check['last_checked']:
                 check['last_checked'] = check['last_checked'].strftime('%Y-%m-%d %H:%M:%S')
         
@@ -3091,7 +3110,7 @@ def get_random_pins():
             """
             cursor.execute(fallback_query, params)
 
-        pins = cursor.fetchall()
+        pins = [_normalize_pin_links(pin) for pin in cursor.fetchall()]
         has_more = (offset + len(pins)) < total
 
         return jsonify({
@@ -3365,7 +3384,7 @@ def check_url_health_for_board(board_id):
             LIMIT %s
         """, (board_id, user['id'], URL_HEALTH_GRACE_HOURS, limit))
         
-        urls_to_check = cursor.fetchall()
+        urls_to_check = [_normalize_pin_links(row) for row in cursor.fetchall()]
         
         if not urls_to_check:
             return jsonify({
@@ -3431,6 +3450,7 @@ def check_pin_url(pin_id):
         if not pin['link']:
             return jsonify({"success": False, "error": "Pin has no URL to check"}), 400
         
+        _normalize_pin_links(pin)
         status, archive_url = check_url_live_status(pin['link'], timeout=5)
         
         _upsert_url_health(cursor, pin_id, pin['link'], status, archive_url)
@@ -3481,7 +3501,7 @@ def debug_url_health(board_id):
             ORDER BY p.id
         """, (board_id, user['id']))
         
-        pins_with_links = cursor.fetchall()
+        pins_with_links = [_normalize_pin_links(pin) for pin in cursor.fetchall()]
         
         # Get pins that would be checked by the health checker (user-scoped)
         cursor.execute("""
@@ -3495,7 +3515,7 @@ def debug_url_health(board_id):
             LIMIT 20
         """, (board_id, user['id'], URL_HEALTH_GRACE_HOURS))
         
-        urls_to_check = cursor.fetchall()
+        urls_to_check = [_normalize_pin_links(row) for row in cursor.fetchall()]
         
         # Get counts (user-scoped)
         cursor.execute("""
@@ -3670,7 +3690,7 @@ def check_archive(pin_id):
         if not pin or not pin['link']:
             return jsonify({"error": "Pin not found or has no link"}), 404
         
-        url = pin['link']
+        url = _https_wayback_url(pin['link'])
         
         # Check Wayback Machine for archives
         try:
@@ -3683,7 +3703,7 @@ def check_archive(pin_id):
                 closest = archived_snapshots.get('closest', {})
                 
                 if closest.get('available'):
-                    archive_url = closest['url']
+                    archive_url = _https_wayback_url(closest['url'])
                     timestamp = closest.get('timestamp', '')
                     
                     _upsert_url_health(cursor, pin_id, url, 'archived', archive_url)
@@ -4045,7 +4065,7 @@ def _undo_pin_delete(cursor, user_id, before):
         (
             p['id'], p.get('image_url'), p.get('title'), p.get('board_id'),
             p.get('section_id'), p.get('description'), p.get('notes'),
-            p.get('link'), p['user_id'], p.get('created_at'), p.get('board_added_at'),
+            _https_wayback_url(p.get('link')), p['user_id'], p.get('created_at'), p.get('board_added_at'),
         ),
     )
     if 'images' in p:
